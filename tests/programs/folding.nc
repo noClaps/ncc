@@ -10,7 +10,9 @@ str s = @as(str, n)
 // adjacent literal pieces of a print or interpolation
 @println("x{1 + 2}y{s}z", " ", 4, '!')
 // literals at the end of a `<>` chain
-@println(s <> "a" <> "b" <> "c", " ", "p" <> s <> "q" <> "r")
+str j1 = s <> "a" <> "b" <> "c"
+str j2 = "p" <> s <> "q" <> "r"
+@println(j1, " ", j2)
 int[] ys = [n] <> [1] <> [2]
 @println(ys)
 // `.len` of an array literal, and of an immutable variable bound to one

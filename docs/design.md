@@ -137,6 +137,11 @@
    calls nothing. Strings record the capacity of their inline buffer (`cap`, 0 for static
    strings) for this. String literals are static, with a reference count that is never
    changed, so release builds store them without retaining them.
+   A print builds its line in a string builder and writes it with one call, so concurrent
+   prints don't mix. In release builds, a print of literal text, integers, booleans and
+   strings (directly, interpolated or concatenated) writes to the stream instead: runs of
+   everything but strings as one `fprintf`, strings with `fwrite`, and the stream locked
+   (`flockfile`) around more than one call.
    Release builds also shrink the binary without slowing it down. They compile with
    `-ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables`.
    They link executables with the target's dead-stripping and symbol-stripping flags: on macOS,

@@ -154,15 +154,15 @@ fn partial_folds() {
     let _ = std::fs::remove_dir_all(&dir);
     for want in [
         // adjacent literal pieces are written together
-        "\"x3y\", 3)",
-        "\"z 4!\", 4)",
+        "\"x3y\", 1, 3,",
+        "\"z 4!\\n\", 1, 5,",
         // trailing literals of a `<>` chain are joined
         "\"abc\", 0}",
         "\"qr\", 0}",
         "(int64_t[]){1, 2}",
         // `.len` and indexing of array literals
         "puts(\"3 2\")",
-        "\"5 \", 2)",
+        "\"5 %lld\\n\"",
     ] {
         assert!(c.contains(want), "missing `{want}` in the generated C");
     }

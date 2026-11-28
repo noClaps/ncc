@@ -1584,6 +1584,9 @@ impl<'p> CGen<'p> {
                 }
                 CVal::b("")
             }
+            EK::Print(to, nl, args) if self.release && self.print_direct(*to, *nl, args) => {
+                CVal::b("")
+            }
             EK::Print(to, nl, args) => {
                 let sb = self.new_sb(args);
                 self.line(format!(
@@ -1853,6 +1856,121 @@ impl<'p> CGen<'p> {
         }
         self.put_text(&sb, &mut text);
         sb
+    }
+
+    /// Print `args` straight to the stream, without building the line in a string builder,
+    /// when they are literal text, integers, booleans and strings (directly, interpolated or
+    /// concatenated).
+    /// Runs of everything but strings are one `fprintf`, strings are written with `fwrite`,
+    /// and the stream is locked around more than one call, so concurrent prints still don't
+    /// mix. Returns whether it did.
+    fn print_direct(&mut self, to: PrintTo, nl: bool, args: &[Expr]) -> bool {
+        enum Piece<'e> {
+            Text(String),
+            Value(&'e Expr),
+        }
+        fn flatten<'e>(e: &'e Expr, out: &mut Vec<Piece<'e>>) {
+            if let Some(t) = lit_text(e) {
+                return out.push(Piece::Text(t));
+            }
+            match &e.kind {
+                EK::Format(parts) => parts.iter().for_each(|p| flatten(p, out)),
+                EK::ToStr(x) => flatten(x, out),
+                // the pieces of a string concatenation are written one after the other
+                EK::Binary(BinOp::Concat, a, b) if a.ty == STR && b.ty == STR => {
+                    flatten(a, out);
+                    flatten(b, out);
+                }
+                _ => out.push(Piece::Value(e)),
+            }
+        }
+        let mut pieces = vec![];
+        for a in args {
+            flatten(a, &mut pieces);
+        }
+        if nl {
+            pieces.push(Piece::Text("\n".into()));
+        }
+        let simple = |t: TyId| {
+            matches!(
+                self.p.types.kind(self.p.types.base(t)),
+                TyKind::Int | TyKind::UInt | TyKind::Byte | TyKind::Bool | TyKind::Str
+            )
+        };
+        if !pieces.iter().all(|p| matches!(p, Piece::Text(_)) || matches!(p, Piece::Value(e) if simple(e.ty)))
+        {
+            return false;
+        }
+        let exprs: Vec<&Expr> = (pieces.iter())
+            .filter_map(|p| match p {
+                Piece::Value(e) => Some(*e),
+                Piece::Text(_) => None,
+            })
+            .collect();
+        let mut vals = self.operands(&exprs).into_iter();
+        let f = if to == PrintTo::Stderr {
+            self.line("fflush(stdout);");
+            "stderr"
+        } else {
+            "stdout"
+        };
+        // calls of one `fprintf` (format and arguments) or of `fwrite` (data and length)
+        let mut calls: Vec<String> = vec![];
+        let (mut fmt, mut fargs) = (String::new(), Vec::<String>::new());
+        let flush = |fmt: &mut String, fargs: &mut Vec<String>, calls: &mut Vec<String>| {
+            if fmt.is_empty() {
+                return;
+            }
+            if fargs.is_empty() {
+                let n = fmt.replace("%%", "%");
+                let lit = c_escape_bytes(n.as_bytes());
+                calls.push(format!("fwrite(\"{lit}\", 1, {}, {f});", n.len()));
+            } else {
+                let lit = c_escape_bytes(fmt.as_bytes());
+                calls.push(format!("fprintf({f}, \"{lit}\", {});", fargs.join(", ")));
+            }
+            fmt.clear();
+            fargs.clear();
+        };
+        for p in &pieces {
+            match p {
+                Piece::Text(t) => fmt.push_str(&t.replace('%', "%%")),
+                Piece::Value(e) => {
+                    let v = vals.next().unwrap().code;
+                    match self.p.types.kind(self.p.types.base(e.ty)) {
+                        TyKind::Int => {
+                            fmt.push_str("%lld");
+                            fargs.push(format!("(long long){v}"));
+                        }
+                        TyKind::UInt | TyKind::Byte => {
+                            fmt.push_str("%llu");
+                            fargs.push(format!("(unsigned long long){v}"));
+                        }
+                        TyKind::Bool => {
+                            fmt.push_str("%s");
+                            fargs.push(format!("({v} ? \"true\" : \"false\")"));
+                        }
+                        _ => {
+                            flush(&mut fmt, &mut fargs, &mut calls);
+                            let sv = self.bind(e.ty, &CVal::b(v));
+                            calls.push(format!("fwrite({sv}->data, 1, (size_t){sv}->blen, {f});"));
+                        }
+                    }
+                }
+            }
+        }
+        flush(&mut fmt, &mut fargs, &mut calls);
+        let lock = calls.len() > 1;
+        if lock {
+            self.line(format!("flockfile({f});"));
+        }
+        for c in calls {
+            self.line(c);
+        }
+        if lock {
+            self.line(format!("funlockfile({f});"));
+        }
+        true
     }
 
     /// Write the literal text gathered by `fmt_into` into the string builder `sb`.
