@@ -34,7 +34,11 @@ should be optimised to
 
 before being compiled.
 
-One transformation applies in both modes, because it changes whether a program can run at all rather than how fast: a function calling itself in tail position reuses its stack frame. The body is wrapped in a loop, and a tail call assigns the arguments to the parameters and jumps back to the top, so tail recursion runs in constant stack space in debug builds too. A call is in tail position when its result is returned as is: `return f(...)`, `return try f(...)` in a throwing function, a `break f(...)` out of an `if` whose value is returned, or, in a function returning nothing, a call that is the last statement (including the last statement of an `if` arm that is itself last). Calls inside a `lock` are not tail calls, since the lock is held while they run. Calls between different functions are left to the C compiler, which turns many of them into jumps in release mode.
+The compiler does not assume that the backend will do any further optimisations, all optimisations possible from within NC must happen inside the NC compiler.
+
+Some optimisations that are done include:
+
+- Tail-call recursion. A function calling itself in tail position (`return f(...)`, `return try f(...)`, `return if {... -> break f(...)}`, etc.) reuses its stack frame. Calls inside a `lock` are not tail calls, since the lock is held while they run.
 
 ## CLI
 
@@ -152,7 +156,9 @@ Options:
   -h, --help          Show this help and exit.
 ```
 
-## Project layout
+### Project layout
+
+This is the project layout that's created when running `ncc init`. If the `.nc/` directory already exists, the command exits with an error. Existing `main.nc` and `.gitignore` files are never overwritten.
 
 ```
 .nc/
@@ -161,3 +167,40 @@ Options:
 .gitignore
 main.nc
 ```
+
+```toml
+# .nc/config.toml
+name = "<project name>"
+```
+
+```.gitignore
+# .gitignore
+.nc/deps/
+```
+
+```nc
+// main.nc
+@println("Hello, world!")
+```
+
+### Testing
+
+When running `ncc test`, the output should be `PASS name` for passed tests, and `FAIL name: <assert at file:line | error msg | panic msg>`, and then a summary `N passed, M failed`. It should exit with error code 1 if any tests fail.
+
+Only the tests in the given file will run. Any kind of panic will fail a test.
+
+### Building
+
+The default output for `ncc build`, without any specified `-f` or `-o` flags, is the input file name without `.nc`. If `-f` is supplied, then the output file name is the input file name with `.nc` replaced by `.c` or `.s`, depending on the output format. If only `-o` is specified, then the output file format is given by the extension of the output file name: C for `.c`, assembly for `.s` and an executable otherwise. If both `-o` and `-f` are supplied, then the output file name is specified by `-o`, but the format is specified by `-f`.
+
+### Checking
+
+All errors should be shown when checking, both with the CLI and the LSP. Some implementation details, as written by the LLM:
+
+> - The lexer and parser recover at statement boundaries.
+>   - When a statement breaks on a later line (for example because of an unclosed bracket) and that line is indented no deeper than the statement, parsing resumes at that line, so it isn't swallowed. The error points at the bracket that was never closed.
+>   - When an operator ends a line and the next line fails to parse as its operand while being indented no deeper than the statement, the error is "expected an expression after `+`". Unindented continuations that do parse (`1 +` then `2`) remain valid.
+> - Missing or broken imports don't stop the remaining modules from being checked.
+> - The checker reports each failing statement or declaration and keeps going. A variable whose initialiser fails is still declared, to avoid follow-up "unknown name" errors.
+> - Compile-time panics are reported alongside type errors.
+> - Errors are listed in source order, followed by a count.
