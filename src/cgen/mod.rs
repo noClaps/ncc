@@ -1226,13 +1226,63 @@ impl<'p> CGen<'p> {
 
     /// Owned values of expressions (for aggregate initialisers).
     fn owned_all(&mut self, items: &[Expr]) -> Vec<String> {
-        items
-            .iter()
-            .map(|it| {
-                let v = self.expr(it);
-                self.own(v, it.ty)
-            })
+        let vals = self.operands(&items.iter().collect::<Vec<_>>());
+        vals.into_iter()
+            .zip(items)
+            .map(|(v, it)| self.own(v, it.ty))
             .collect()
+    }
+
+    /// Values of `items`, evaluated in order. The C of a value can read variables after the
+    /// code of later items has run, so a value that a later item may change (by assigning a
+    /// variable it reads, or by a call when it reads a global or shared local) is held in a
+    /// temporary of its own first, retained if it is managed.
+    fn operands(&mut self, items: &[&Expr]) -> Vec<CVal> {
+        use crate::opt::util::Writes;
+        // what the items after each one may change
+        let mut later = vec![Writes::default(); items.len()];
+        for i in (0..items.len().saturating_sub(1)).rev() {
+            let mut w = later[i + 1].clone();
+            w.add_expr(items[i + 1]);
+            later[i] = w;
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for (e, w) in items.iter().zip(&later) {
+            let v = self.expr(e);
+            out.push(self.pin(e, v, w));
+        }
+        out
+    }
+
+    /// `v`, the value of `e`, held in a temporary when code that may change `w` runs before
+    /// it is used (see `operands`).
+    fn pin(&mut self, e: &Expr, v: CVal, w: &crate::opt::util::Writes) -> CVal {
+        if v.owned || e.ty == NEVER || !self.may_change(e, w) {
+            return v;
+        }
+        if self.managed(e.ty) {
+            let o = self.own(v, e.ty);
+            return self.temp(e.ty, &o);
+        }
+        let c = self.ct(e.ty);
+        CVal::b(self.decl(&c, "o", &v.code))
+    }
+
+    /// Whether code that may change `w` can change the value of `e`.
+    fn may_change(&self, e: &Expr, w: &crate::opt::util::Writes) -> bool {
+        if w.vars.is_empty() && !w.calls {
+            return false;
+        }
+        let mut reads = HashSet::new();
+        crate::opt::util::reads(e, &mut reads);
+        reads.into_iter().any(|v| {
+            w.vars.contains(&v)
+                || w.calls
+                    && match v {
+                        VarRef::Global(g) => self.p.globals[g].mutable,
+                        VarRef::Local(l) => !self.p.funcs[self.func].locals[l].unshared(),
+                    }
+        })
     }
 
     /// Evaluate an index (int or uint) into a uint64 expression.
@@ -1373,6 +1423,7 @@ impl<'p> CGen<'p> {
             }
             EK::Index(b, idx) => {
                 let bv = self.expr(b);
+                let bv = self.pin(b, bv, &crate::opt::util::Writes::of_expr(idx));
                 let bn = self.bind(b.ty, &bv);
                 let ec = self.ct(ty);
                 let loc = self.loc(e.span);
@@ -1410,6 +1461,9 @@ impl<'p> CGen<'p> {
             }
             EK::Slice(b, lo, hi) => {
                 let bv = self.expr(b);
+                let mut w = crate::opt::util::Writes::of_expr(lo);
+                w.add_expr(hi);
+                let bv = self.pin(b, bv, &w);
                 let bn = self.bind(b.ty, &bv);
                 let len = self.len_field(b.ty);
                 let loc = self.loc(e.span);
@@ -1729,16 +1783,20 @@ impl<'p> CGen<'p> {
     }
 
     fn call(&mut self, c: &Callee, args: &[Expr], ty: TyId) -> CVal {
+        let mut items: Vec<&Expr> = args.iter().collect();
+        if let Callee::Value(f) = c {
+            items.insert(0, f);
+        }
+        let mut vals = self.operands(&items).into_iter();
         let fv = match c {
             Callee::Value(f) => {
-                let v = self.expr(f);
+                let v = vals.next().unwrap();
                 self.bind(f.ty, &v)
             }
             _ => String::new(),
         };
         let mut avs = Vec::new();
-        for (a, pt) in args.iter().zip(self.callee_params(c)) {
-            let v = self.expr(a);
+        for ((a, pt), v) in args.iter().zip(self.callee_params(c)).zip(vals) {
             avs.push(if a.ty == NEVER { self.zero(pt) } else { v.code });
         }
         let call = self.call_code(c, &fv, avs);
@@ -1834,7 +1892,8 @@ impl<'p> CGen<'p> {
             self.line("}");
             return CVal::b(r);
         }
-        let (mut x, mut y) = (self.expr(a).code, self.expr(b).code);
+        let [xv, yv] = <[CVal; 2]>::try_from(self.operands(&[a, b])).ok().unwrap();
+        let (mut x, mut y) = (xv.code, yv.code);
         let ot = self.p.types.base(a.ty);
         // operands of an inline C operator keep their 64-bit type
         if s_inline(op, ot) {

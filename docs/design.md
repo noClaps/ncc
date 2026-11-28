@@ -93,6 +93,11 @@
    a slice, goes to its unchecked `_u` forms (`nc_str_at_u`); indexing an ASCII string reads
    its byte directly. Debug builds keep the helper calls (`nc_add_i64`, `nc_arr_at`), which
    read more easily.
+   Operands (of operators, calls, literals, and the base of an index or slice) are evaluated
+   left to right. The C for a value can read its variables after later operands have run,
+   so a value that a later operand may change, by assigning a variable it reads or by a call
+   when it reads a global or shared local, is first held in a temporary (`o3`, or a retained
+   one when it is managed). In `a <> grow()`, where `grow` assigns `a`, the old `a` is used.
    In every mode, `x = x <> e` on a dynamic array or string, where `x` is a variable or a
    field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
    the only reference to its value, growing its buffer geometrically, so a loop of appends

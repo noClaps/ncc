@@ -6,7 +6,7 @@ use crate::check::flow;
 use crate::tir::*;
 
 /// What running some code may change.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Writes {
     /// variables assigned or declared
     pub vars: HashSet<VarRef>,
