@@ -1102,7 +1102,11 @@ impl<'p> CGen<'p> {
             return true;
         }
         let y = self.expr(r);
-        let f = if is_str { "nc_str_cat_into" } else { "nc_arr_cat_into" };
+        let f = if is_str {
+            "nc_str_cat_into"
+        } else {
+            "nc_arr_cat_into"
+        };
         self.line(format!("{f}(&{lv}, {});", y.code));
         true
     }
