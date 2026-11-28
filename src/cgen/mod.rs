@@ -741,7 +741,7 @@ impl<'p> CGen<'p> {
         let mut stores = Vec::new();
         let mut bad = HashSet::new();
         flow::visit_stmts(s, &mut |s| match &s.kind {
-            SK::Assign(Place::Index(b, _), _) => {
+            SK::Assign(Place::Index(b, _, _), _) => {
                 if let Place::Var(v) = **b
                     && !stores.contains(&v)
                 {
@@ -1095,7 +1095,7 @@ impl<'p> CGen<'p> {
 
     fn assign(&mut self, place: &Place, e: &Expr) {
         // string element assignment
-        if let Place::Index(base, idx) = place {
+        if let Place::Index(base, idx, _) = place {
             let bty = self.place_ty(base);
             if self.p.types.base(bty) == STR {
                 let val = self.expr(e);
@@ -1215,7 +1215,7 @@ impl<'p> CGen<'p> {
                 TyKind::Tuple(ts) => ts[*i],
                 _ => unreachable!(),
             },
-            Place::Index(b, _) => elem_of(&self.p.types, self.place_ty(b)).unwrap(),
+            Place::Index(b, _, _) => elem_of(&self.p.types, self.place_ty(b)).unwrap(),
         }
     }
 
@@ -1254,7 +1254,7 @@ impl<'p> CGen<'p> {
                 let bp = self.place_ptr(b);
                 format!("&({bp})->f{i}")
             }
-            Place::Index(b, idx) => {
+            Place::Index(b, idx, in_bounds) => {
                 let t = self.place_ty(b);
                 let et = self.place_ty(p);
                 let ec = self.ct(et);
@@ -1271,7 +1271,11 @@ impl<'p> CGen<'p> {
                     let i = self.dollar_index(format!("(*{bpv})->len"), idx);
                     let loc = self.loc(idx.span);
                     let len = format!("(*{bpv})->len");
-                    let i = self.bounds_check(&i, &len, &loc, "index");
+                    let i = if *in_bounds {
+                        i
+                    } else {
+                        self.bounds_check(&i, &len, &loc, "index")
+                    };
                     // the array is copied first if it is shared, as `nc_arr_slot` does, unless
                     // that was done before the loop
                     if !matches!(**b, Place::Var(v) if self.unique.contains(&v)) {

@@ -58,7 +58,10 @@
      conditions, `assert`s and `and`/`or` operands narrow them, and loops are run to a fixed
      point with widening. Arithmetic that cannot overflow or divide by zero, `int`/`uint`
      conversions that cannot fail, and array indexing that is in bounds are marked
-     `EK::Unchecked` and written as the plain C operation.
+     `EK::Unchecked` and written as the plain C operation. A length compared through
+     `@as(int, a.len)`, and an index converted with `@as`, keep their facts. Element stores
+     in bounds are marked on their place, and an `int` index known not to be negative becomes
+     a `uint`, so only the upper bound is checked.
    - *CSE and LICM* (`cse.rs`): a *value expression* has a primitive type and is built from
      variables nothing else can change, arithmetic, comparisons, numeric conversions,
      lengths, fields and array indexing. When one is evaluated again in a block before its

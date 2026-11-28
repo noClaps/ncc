@@ -7,7 +7,7 @@
 // reject-c: nc_index(
 // reject-c: nc_dollar(
 str[] argv = @args()
-int n = @as(int, argv.len)
+int n = @as(int, argv.len) - 2
 mut int[] xs = [10, 20, 30]
 xs[n] = 5
 xs[$] = xs[$ - argv.len] + 1

@@ -882,7 +882,7 @@ impl<'p> Evaluator<'p> {
                 path.push(PathStep::Elem(*i));
                 Ok(r)
             }
-            Place::Index(b, idx) => {
+            Place::Index(b, idx, _) => {
                 let r = self.place_path(b, env, path)?;
                 // `$` refers to the current base value
                 let base = read_path(r, path, env)?;

@@ -157,7 +157,9 @@ pub enum Place {
     Var(VarRef),
     Field(Box<Self>, usize),
     TupleIndex(Box<Self>, usize),
-    Index(Box<Self>, Box<Expr>),
+    /// `base[index]`; the flag is set by release optimisation when the index is proven to be
+    /// within the bounds, so no check is written
+    Index(Box<Self>, Box<Expr>, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -459,7 +461,7 @@ macro_rules! own_exprs {
                     match pl {
                         Place::Var(_) => break,
                         Place::Field(b, _) | Place::TupleIndex(b, _) => pl = b,
-                        Place::Index(b, i) => {
+                        Place::Index(b, i, _) => {
                             out.push(i);
                             pl = b;
                         }

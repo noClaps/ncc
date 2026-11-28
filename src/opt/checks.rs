@@ -10,7 +10,8 @@
 //! - `+ - * / %` on `int`, `uint` and `byte` that cannot overflow or divide by zero;
 //! - negation of an `int` that is not the smallest one;
 //! - `@as` between `int` and `uint` of a value in range for both;
-//! - indexing an array with an index known to be in bounds.
+//! - indexing an array, or storing into one, with an index known to be in bounds; an `int`
+//!   index known not to be negative becomes a `uint`, leaving only the upper bound to check.
 //!
 //! Locals that no other code can change (not captured or aliased) are tracked, and globals
 //! unless the program spawns tasks: what is known about a global is forgotten at each call
@@ -152,6 +153,18 @@ fn widen(prev: &State, next: State) -> State {
     Some(next)
 }
 
+/// `e` without the conversions between `int` and `uint` and the dropped checks around it,
+/// which leave its value unchanged where they pass.
+fn value_of<'e>(ts: &crate::types::Types, e: &'e Expr) -> &'e Expr {
+    match &e.kind {
+        EK::Unchecked(x) => value_of(ts, x),
+        EK::Cast(x) if matches!((ts.base(x.ty), ts.base(e.ty)), (INT, UINT) | (UINT, INT)) => {
+            value_of(ts, x)
+        }
+        _ => e,
+    }
+}
+
 /// The length of an array literal.
 fn literal_len(e: &Expr) -> Option<i128> {
     match &e.kind {
@@ -234,6 +247,42 @@ impl Checks<'_> {
         (ok && arr).then_some(v)
     }
 
+    /// Whether index `i` (in `ri`, not negative) is below the length of an array of type
+    /// `bt`, the value of `base` when it is a variable; `None` when `bt` is no array.
+    fn in_bounds(
+        &self,
+        bt: crate::types::TyId,
+        base: Option<VarRef>,
+        i: &Expr,
+        ri: Iv,
+        st: &State,
+    ) -> Option<bool> {
+        let fixed = match self.p.types.kind(self.p.types.base(bt)) {
+            TyKind::Fixed(_, n) if *n < 1 << 40 => Some(*n as i128),
+            TyKind::Array(_) => base.and_then(|v| self.lens.get(&v).copied()),
+            _ => return None,
+        };
+        let arr = base.filter(|&v| self.stable(v));
+        let by_fact = match (&value_of(&self.p.types, i).kind, arr, st) {
+            (EK::Var(x), Some(a), Some(env)) => env.lt.contains(&(*x, Bound::Len(a))),
+            _ => false,
+        };
+        Some(by_fact || fixed.is_some_and(|n| ri.1 < n))
+    }
+
+    /// Rewrite the `int` index `i`, proven not negative, as a `uint`, whose indexing checks
+    /// only the upper bound.
+    fn non_negative(&mut self, i: &mut Expr) {
+        if !self.rewrite || self.p.types.base(i.ty) != INT {
+            return;
+        }
+        let span = i.span;
+        let inner = std::mem::replace(i, Expr::new(EK::None, INT, span));
+        let cast = Expr::new(EK::Cast(Box::new(inner)), UINT, span);
+        *i = Expr::new(EK::Unchecked(Box::new(cast)), UINT, span);
+        self.changed = true;
+    }
+
     fn get(&self, env: &Env, l: VarRef) -> Iv {
         let t = ty_iv(self.p.types.base(self.var_ty(l))).unwrap_or(ANY);
         env.iv.get(&l).map_or(t, |&r| clamp(r, t))
@@ -303,8 +352,12 @@ impl Checks<'_> {
                     _ => None,
                 };
                 let mut rs = vec![];
-                for e in s.own_exprs_mut() {
+                if let SK::Assign(place, e) = &mut s.kind {
+                    let mut ris = vec![];
+                    self.place(place, st, &mut ris);
                     rs.push(self.expr(e, st));
+                    // the store happens once the value is evaluated
+                    self.mark_stores(place, &mut ris.into_iter(), st);
                 }
                 if let Some(v) = whole {
                     self.kill(st, v);
@@ -462,6 +515,50 @@ impl Checks<'_> {
         }
     }
 
+    /// Analyse the indices of `pl` in evaluation order, collecting their intervals.
+    fn place(&mut self, pl: &mut Place, st: &mut State, ris: &mut Vec<Option<Iv>>) {
+        match pl {
+            Place::Var(_) => {}
+            Place::Field(b, _) | Place::TupleIndex(b, _) => self.place(b, st, ris),
+            Place::Index(b, i, _) => {
+                self.place(b, st, ris);
+                let r = self.expr(i, st);
+                ris.push((!has_dollar(i) && r.0 >= 0).then_some(r));
+            }
+        }
+    }
+
+    /// Mark the element stores of `pl` whose index (in `ris`, from `place`) is proven in
+    /// bounds in `st`, and write the others' indices that are not negative as `uint`s.
+    fn mark_stores(
+        &mut self,
+        pl: &mut Place,
+        ris: &mut impl Iterator<Item = Option<Iv>>,
+        st: &State,
+    ) {
+        match pl {
+            Place::Var(_) => {}
+            Place::Field(b, _) | Place::TupleIndex(b, _) => self.mark_stores(b, ris, st),
+            Place::Index(b, i, flag) => {
+                self.mark_stores(b, ris, st);
+                let Some(ri) = ris.next().flatten() else {
+                    return;
+                };
+                // only a variable's type is known here
+                let Place::Var(v) = **b else { return };
+                let Some(safe) = self.in_bounds(self.var_ty(v), Some(v), i, ri, st) else {
+                    return;
+                };
+                if safe && self.rewrite && !*flag {
+                    *flag = true;
+                    self.changed = true;
+                }
+                // the flag drops the upper bound check; the lower one goes with the sign
+                self.non_negative(i);
+            }
+        }
+    }
+
     // ------------------------------------------------------------ conditions
 
     /// Evaluate the boolean `e` from `st`: the states where it is true and where it is false.
@@ -553,12 +650,14 @@ impl Checks<'_> {
                 EK::Var(y) if self.tracked(*y) => {
                     env.lt.insert((x, Bound::Var(*y)));
                 }
-                EK::Len(arr) => {
-                    if let Some(v) = self.len_var(arr) {
+                _ => {
+                    // `@as(int, a.len)` keeps the length's value: it is at most `int`'s largest
+                    if let EK::Len(arr) = &value_of(&self.p.types, hi).kind
+                        && let Some(v) = self.len_var(arr)
+                    {
                         env.lt.insert((x, Bound::Len(v)));
                     }
                 }
-                _ => {}
             }
         }
         Some(env)
@@ -655,21 +754,18 @@ impl Checks<'_> {
                 if dollar || ri.0 < 0 {
                     return (t, false);
                 }
-                let fixed = match self.p.types.kind(self.p.types.base(b.ty)) {
-                    TyKind::Fixed(_, n) if *n < 1 << 40 => Some(*n as i128),
-                    TyKind::Array(_) => match b.kind {
-                        EK::Var(v) => self.lens.get(&v).copied(),
-                        _ => None,
-                    },
-                    _ => return (t, false),
-                };
-                let by_fact = match (&i.kind, self.len_var(b), &*st) {
-                    (EK::Var(x), Some(a), Some(env)) => env.lt.contains(&(*x, Bound::Len(a))),
-                    _ => false,
+                let base = match b.kind {
+                    EK::Var(v) => Some(v),
+                    _ => None,
                 };
                 // the base is evaluated to an array value even when it is no variable
-                let in_fixed = fixed.is_some_and(|n| ri.1 < n);
-                (t, by_fact || in_fixed)
+                let Some(safe) = self.in_bounds(b.ty, base, i, ri, st) else {
+                    return (t, false);
+                };
+                if !safe {
+                    self.non_negative(i);
+                }
+                (t, safe)
             }
             EK::If(i) => {
                 self.if_expr(i, st);

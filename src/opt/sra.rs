@@ -236,7 +236,7 @@ fn rw_place(pl: &mut Place, map: &HashMap<LocalId, Vec<LocalId>>) {
                 rw_place(b, map);
             }
         }
-        Place::Index(b, _) => rw_place(b, map),
+        Place::Index(b, _, _) => rw_place(b, map),
         Place::Var(_) => {}
     }
 }

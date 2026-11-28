@@ -48,7 +48,7 @@ pub fn visit_expr<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
 pub fn place_root(p: &Place) -> Option<VarRef> {
     match p {
         Place::Var(v) => Some(*v),
-        Place::Field(b, _) | Place::TupleIndex(b, _) | Place::Index(b, _) => place_root(b),
+        Place::Field(b, _) | Place::TupleIndex(b, _) | Place::Index(b, _, _) => place_root(b),
     }
 }
 

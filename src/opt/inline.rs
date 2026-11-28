@@ -423,7 +423,7 @@ impl Remap<'_> {
     fn place(&self, p: &mut Place) {
         match p {
             Place::Var(v) => self.var(v),
-            Place::Field(b, _) | Place::TupleIndex(b, _) | Place::Index(b, _) => self.place(b),
+            Place::Field(b, _) | Place::TupleIndex(b, _) | Place::Index(b, _, _) => self.place(b),
         }
     }
 

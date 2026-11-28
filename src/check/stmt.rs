@@ -608,7 +608,7 @@ impl Checker {
                 let (p, ty) = self.check_place(base)?;
                 Ok(match self.check_index(idx, ty, e.span)? {
                     (Index::Tuple(i), t) => (Place::TupleIndex(Box::new(p), i), t),
-                    (Index::Key(i), t) => (Place::Index(Box::new(p), Box::new(i)), t),
+                    (Index::Key(i), t) => (Place::Index(Box::new(p), Box::new(i), false), t),
                 })
             }
             _ => err(e.span, "invalid assignment target"),
