@@ -13,6 +13,11 @@
 //! - indexing an array, or storing into one, with an index known to be in bounds; an `int`
 //!   index known not to be negative becomes a `uint`, leaving only the upper bound to check.
 //!
+//! Array lengths are related to integers as well: `a.len == x + c` from a known length and a
+//! known integer, kept through `x = x + k` and `a = a <> [..]`, and `y <= a.len` where a
+//! condition gives `y <= x` for such an `x`. An array filled in a loop as it counts is then
+//! known to be long enough after it.
+//!
 //! Locals that no other code can change (not captured or aliased) are tracked, and globals
 //! unless the program spawns tasks: what is known about a global is forgotten at each call
 //! that may change it.
@@ -39,6 +44,12 @@ struct Env {
     iv: HashMap<VarRef, Iv>,
     /// `x < bound`
     lt: HashSet<(VarRef, Bound)>,
+    /// known lengths of arrays
+    alen: HashMap<VarRef, i128>,
+    /// `a.len == x + c`, as `(a, x, c)`
+    eq: HashSet<(VarRef, VarRef, i128)>,
+    /// `x <= a.len`, as `(x, a)`
+    le: HashSet<(VarRef, VarRef)>,
 }
 
 /// What is known at a point: `None` where it cannot be reached.
@@ -123,6 +134,9 @@ fn join(a: State, b: State) -> State {
                 }
             }
             a.lt.retain(|f| b.lt.contains(f));
+            a.alen.retain(|k, n| b.alen.get(k) == Some(n));
+            a.eq.retain(|f| b.eq.contains(f));
+            a.le.retain(|f| b.le.contains(f));
             Some(a)
         }
     }
@@ -162,6 +176,24 @@ fn value_of<'e>(ts: &crate::types::Types, e: &'e Expr) -> &'e Expr {
             value_of(ts, x)
         }
         _ => e,
+    }
+}
+
+/// `e` as a variable plus a constant, `x`, `x + k` or `x - k`.
+fn offset_var(ts: &crate::types::Types, e: &Expr) -> Option<(VarRef, i128)> {
+    let lit = |x: &Expr| match value_of(ts, x).kind {
+        EK::Lit(Lit::Int(n)) => Some(n as i128),
+        _ => None,
+    };
+    let var = |x: &Expr| match value_of(ts, x).kind {
+        EK::Var(v) => Some(v),
+        _ => None,
+    };
+    match &value_of(ts, e).kind {
+        EK::Var(v) => Some((*v, 0)),
+        EK::Binary(BinOp::Add, a, b) => (var(a).zip(lit(b))).or_else(|| var(b).zip(lit(a))),
+        EK::Binary(BinOp::Sub, a, b) => var(a).zip(lit(b).map(|n| -n)),
+        _ => None,
     }
 }
 
@@ -234,6 +266,9 @@ impl Checks<'_> {
                     Bound::Var(y) | Bound::Len(y) => !hit(y),
                 }
         });
+        env.alen.retain(|a, _| !hit(a));
+        env.eq.retain(|(a, x, _)| !hit(a) && !hit(x));
+        env.le.retain(|(x, a)| !hit(x) && !hit(a));
     }
 
     /// The variable of an array whose length cannot change behind the analysis's back.
@@ -263,8 +298,22 @@ impl Checks<'_> {
             _ => return None,
         };
         let arr = base.filter(|&v| self.stable(v));
-        let by_fact = match (&value_of(&self.p.types, i).kind, arr, st) {
-            (EK::Var(x), Some(a), Some(env)) => env.lt.contains(&(*x, Bound::Len(a))),
+        let by_fact = match (offset_var(&self.p.types, i), arr, st) {
+            (Some((x, k)), Some(a), Some(env)) => {
+                // `y` is at most the length
+                let at_most = |y: VarRef| {
+                    env.le.contains(&(y, a))
+                        || env.eq.iter().any(|f| f.0 == a && f.1 == y && f.2 >= 0)
+                };
+                // `x + k` is below `a.len == x + c` when `k < c`
+                env.eq.iter().any(|f| f.0 == a && f.1 == x && f.2 > k)
+                    || k <= 0
+                        && (env.lt.contains(&(x, Bound::Len(a)))
+                            || env
+                                .lt
+                                .iter()
+                                .any(|f| f.0 == x && matches!(f.1, Bound::Var(y) if at_most(y))))
+            }
             _ => false,
         };
         Some(by_fact || fixed.is_some_and(|n| ri.1 < n))
@@ -309,6 +358,83 @@ impl Checks<'_> {
         env.iv.remove(&v);
         env.lt
             .retain(|(x, b)| *x != v && *b != Bound::Var(v) && *b != Bound::Len(v));
+        env.alen.remove(&v);
+        env.eq.retain(|(a, x, _)| *a != v && *x != v);
+        env.le.retain(|(x, a)| *x != v && *a != v);
+    }
+
+    /// `v` was assigned `e`, whose value is in `r`: `before` is the state once `e` was
+    /// evaluated, and `st` the one after the assignment, which knows nothing of `v`'s length
+    /// yet. `v = v + c` and `v = v <> [..]` shift the facts relating `v` to lengths; new
+    /// facts relate a known length to known integers.
+    fn assign_len(&self, before: &State, st: &mut State, v: VarRef, e: &Expr, r: Iv) {
+        let Some(env) = before else { return };
+        let arr = matches!(
+            self.p.types.kind(self.p.types.base(self.var_ty(v))),
+            TyKind::Array(_)
+        ) && self.stable(v);
+        let int = self.tracked(v) && self.p.types.base(self.var_ty(v)) == INT;
+        let is_v = |x: &Expr| matches!(value_of(&self.p.types, x).kind, EK::Var(y) if y == v);
+        // the shift of `v`, when `e` is `v` plus a constant (for an array: elements appended)
+        let offset = offset_var(&self.p.types, e).filter(|_| int);
+        let shift = match &value_of(&self.p.types, e).kind {
+            EK::Binary(BinOp::Concat, a, b) if arr && is_v(a) => match &b.kind {
+                EK::Array(xs) => Some(xs.len() as i128),
+                _ => None,
+            },
+            _ => offset.filter(|o| o.0 == v).map(|o| o.1),
+        };
+        let (eq, alen) = (env.eq.clone(), env.alen.get(&v).copied());
+        // appending only lengthens: `x <= v.len` still holds
+        let le: Vec<_> = (env.le.iter())
+            .filter(|(_, a)| *a == v && shift.is_some_and(|k| k >= 0))
+            .copied()
+            .collect();
+        let Some(env) = st else { return };
+        if let Some(k) = shift {
+            for &(a, x, c) in &eq {
+                if arr && a == v {
+                    env.eq.insert((a, x, c + k));
+                } else if int && x == v {
+                    env.eq.insert((a, x, c - k));
+                }
+            }
+            if arr && let Some(n) = alen {
+                env.alen.insert(v, n + k);
+            }
+            env.le.extend(le);
+        }
+        // `v = y + k`: `a.len == y + c` is `a.len == v + (c - k)`
+        if let Some((y, k)) = offset
+            && y != v
+        {
+            for &(a, x, c) in &eq {
+                if x == y {
+                    env.eq.insert((a, v, c - k));
+                }
+            }
+        }
+        if arr
+            && shift.is_none()
+            && let Some(n) = literal_len(e)
+        {
+            env.alen.insert(v, n);
+        }
+        // a known length and a known integer
+        if arr && let Some(&n) = env.alen.get(&v) {
+            let known: Vec<_> = (env.iv.iter())
+                .filter(|(x, r)| r.0 == r.1 && self.p.types.base(self.var_ty(**x)) == INT)
+                .map(|(x, r)| (*x, r.0))
+                .collect();
+            for (x, val) in known {
+                env.eq.insert((v, x, n - val));
+            }
+        }
+        if int && r.0 == r.1 {
+            for (a, n) in env.alen.clone() {
+                env.eq.insert((a, v, n - r.0));
+            }
+        }
     }
 
     fn kill_all(&self, st: &mut State, w: &Writes) {
@@ -337,12 +463,14 @@ impl Checks<'_> {
                     self.lens.insert(VarRef::Local(*l), n);
                 }
                 if let Some(v) = v {
+                    let before = st.clone();
                     self.kill(st, *v);
                     if let Some(env) = st.as_mut()
                         && self.tracked(*v)
                     {
                         self.set(env, *v, r);
                     }
+                    self.assign_len(&before, st, *v, e, r);
                 }
             }
             SK::Destructure(ts, e) => {
@@ -365,11 +493,16 @@ impl Checks<'_> {
                     self.mark_stores(place, &mut ris.into_iter(), st);
                 }
                 if let Some(v) = whole {
+                    let before = st.clone();
                     self.kill(st, v);
-                    if let (Some(env), Some(&r)) = (st.as_mut(), rs.last())
+                    let r = rs.last().copied().unwrap_or(ANY);
+                    if let Some(env) = st.as_mut()
                         && self.tracked(v)
                     {
                         self.set(env, v, r);
+                    }
+                    if let SK::Assign(_, e) = &s.kind {
+                        self.assign_len(&before, st, v, e, r);
                     }
                 }
             }
@@ -641,6 +774,29 @@ impl Checks<'_> {
             && self.tracked(y)
         {
             self.set(&mut env, y, nb);
+        }
+        // `y <= x` with `x.len`-related `x`: `y <= a.len` when `a.len == x + c`, `c >= 0`
+        let ordered = match op {
+            BinOp::Lt | BinOp::Le => Some((a, b)),
+            BinOp::Gt | BinOp::Ge => Some((b, a)),
+            _ => None,
+        };
+        if let Some((lo, hi)) = ordered
+            && let EK::Var(y) = value_of(&self.p.types, lo).kind
+            && let EK::Var(x) = value_of(&self.p.types, hi).kind
+            && self.tracked(y)
+        {
+            let arrs: Vec<VarRef> = (env.eq.iter())
+                .filter(|(_, x2, c)| *x2 == x && *c >= 0)
+                .map(|(a, _, _)| *a)
+                .collect();
+            let strict = matches!(op, BinOp::Lt | BinOp::Gt);
+            for a in arrs {
+                env.le.insert((y, a));
+                if strict {
+                    env.lt.insert((y, Bound::Len(a)));
+                }
+            }
         }
         // relational facts
         let (lo, hi) = match op {

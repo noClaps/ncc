@@ -65,7 +65,12 @@
      `EK::Unchecked` and written as the plain C operation. A length compared through
      `@as(int, a.len)`, and an index converted with `@as`, keep their facts. Element stores
      in bounds are marked on their place, and an `int` index known not to be negative becomes
-     a `uint`, so only the upper bound is checked.
+     a `uint`, so only the upper bound is checked. Array lengths are related to integer
+     locals too: a known length (from a literal, then shifted by `a = a <> [..]`) and a
+     known integer give `a.len == x + c`, which `x = x + k` and appending keep up to date.
+     A loop that fills an array as it counts keeps that fact, and its exit condition
+     (`x >= n`) then gives `n <= a.len`, so indices `x + k` and those below `n` are in bounds.
+     All of this is forgotten when the array or the integer changes in any other way.
    - *CSE and LICM* (`cse.rs`): a *value expression* has a primitive type and is built from
      variables nothing else can change, arithmetic, comparisons, numeric conversions,
      lengths, fields and array indexing. When one is evaluated again in a block before its
