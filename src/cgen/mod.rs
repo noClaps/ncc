@@ -97,7 +97,9 @@ pub struct CGen<'p> {
     tmp: usize,
     func: FuncId,
     jumps: HashMap<JumpId, JumpInfo>,
-    dollar: Vec<String>,
+    /// for each enclosing index or slice, the length that `$` is one less than, and the
+    /// location to report an empty sequence at
+    dollar: Vec<(String, String)>,
     fut_sites: usize,
     /// generating the program body as C `main` itself: returns become `return 0;` and
     /// errors escaping it end the program
@@ -1119,6 +1121,13 @@ impl<'p> CGen<'p> {
                     let c = self.tg.ct(k);
                     let kn = self.decl(&c, "k", &kv.code);
                     format!("(({ec} *)nc_map_slot({bpv}, &{kn}))")
+                } else if self.release {
+                    let i = self.dollar_index(format!("(*{bpv})->len"), idx);
+                    let loc = self.loc(idx.span);
+                    let i = self.bounds_check(&i, &format!("(*{bpv})"), &loc);
+                    // the array is copied first if it is shared, as `nc_arr_slot` does
+                    self.line(format!("nc_arr_unique({bpv});"));
+                    format!("((({ec} *)(*{bpv})->data) + {i})")
                 } else {
                     let i = self.dollar_index(format!("(*{bpv})->len"), idx);
                     let loc = self.loc(idx.span);
@@ -1128,10 +1137,24 @@ impl<'p> CGen<'p> {
         }
     }
 
+    /// Check (release builds, inline) that index `i` is within the array `arr`; returns the
+    /// index, held in a variable when it is not one already.
+    fn bounds_check(&mut self, i: &str, arr: &str, loc: &str) -> String {
+        let i = if is_simple(i) {
+            i.to_string()
+        } else {
+            self.decl("uint64_t", "ix", i)
+        };
+        self.line(format!(
+            "if ({i} >= (uint64_t){arr}->len) nc_panic(\"index out of bounds\", {loc});"
+        ));
+        i
+    }
+
     /// An index into a sequence of length `len`, where `$` is the last index.
     fn dollar_index(&mut self, len: String, idx: &Expr) -> String {
         let loc = self.loc(idx.span);
-        self.dollar.push(format!("nc_dollar({len}, {loc})"));
+        self.dollar.push((len, loc));
         let i = self.index_value(idx);
         self.dollar.pop();
         i
@@ -1153,6 +1176,11 @@ impl<'p> CGen<'p> {
         let v = self.expr(idx);
         if idx.ty == INT {
             let loc = self.loc(idx.span);
+            if self.release {
+                let x = self.decl("int64_t", "ix", &v.code);
+                self.line(format!("if ({x} < 0) nc_panic(\"negative index\", {loc});"));
+                return format!("(uint64_t){x}");
+            }
             format!("nc_index({}, {loc})", v.code)
         } else {
             v.code
@@ -1291,6 +1319,11 @@ impl<'p> CGen<'p> {
                         let i = self.dollar_index(format!("{bn}->clen"), idx);
                         format!("nc_str_at({bn}, {i}, {loc})")
                     }
+                    _ if self.release => {
+                        let i = self.dollar_index(format!("{bn}->len"), idx);
+                        let i = self.bounds_check(&i, &bn, &loc);
+                        format!("((({ec} *){bn}->data)[{i}])")
+                    }
                     _ => {
                         let i = self.dollar_index(format!("{bn}->len"), idx);
                         format!("(*({ec} *)nc_arr_at({bn}, {i}, {loc}))")
@@ -1302,7 +1335,7 @@ impl<'p> CGen<'p> {
                 let bn = self.bind(b.ty, &bv);
                 let len = self.len_field(b.ty);
                 let loc = self.loc(e.span);
-                self.dollar.push(format!("nc_dollar({bn}->{len}, {loc})"));
+                self.dollar.push((format!("{bn}->{len}"), loc.clone()));
                 let l = self.index_value(lo);
                 let h = self.index_value(hi);
                 self.dollar.pop();
@@ -1313,7 +1346,17 @@ impl<'p> CGen<'p> {
                 };
                 self.temp(ty, &format!("{f}_slice({bn}, {l}, {h}, {loc})"))
             }
-            EK::Dollar => CVal::b(self.dollar.last().cloned().unwrap_or_else(|| "0".into())),
+            EK::Dollar => match self.dollar.last().cloned() {
+                None => CVal::b("0"),
+                Some((len, loc)) if self.release => {
+                    let n = self.decl("uint64_t", "dl", &format!("(uint64_t)({len})"));
+                    self.line(format!(
+                        "if ({n} == 0) nc_panic(\"`$` used on an empty sequence\", {loc});"
+                    ));
+                    CVal::b(format!("({n} - 1)"))
+                }
+                Some((len, loc)) => CVal::b(format!("nc_dollar({len}, {loc})")),
+            },
             EK::Len(b) => {
                 let v = self.expr(b);
                 let len = self.len_field(b.ty);

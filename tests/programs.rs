@@ -515,7 +515,8 @@ fn release_removes_unobserved_code() {
         "mut str[] a = [\"x\"]\na = a <> @args()\n@println(a)\nmut int[] b = [1]\nb[3] = 0\n",
     );
     assert!(c.contains("nc_arr_cat"), "{c}");
-    assert!(c.contains("nc_arr_slot"), "{c}");
+    // the store that may panic, with its bounds check written inline
+    assert!(c.contains("nc_panic(\"index out of bounds\""), "{c}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
