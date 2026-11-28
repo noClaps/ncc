@@ -466,6 +466,10 @@ impl<'p> CGen<'p> {
             c.moved = true;
             return v.code;
         }
+        // a string literal is static, and its reference count is never changed
+        if self.release && is_static_str(&v.code) {
+            return v.code;
+        }
         format!("rt_{}({})", self.h(ty), v.code)
     }
 
@@ -2993,6 +2997,13 @@ fn c_params(ps: Vec<String>) -> String {
     } else {
         ps.join(", ")
     }
+}
+
+/// Whether `code` is a string literal, `(&ls3)` (see `lit_str`).
+fn is_static_str(code: &str) -> bool {
+    code.strip_prefix("(&ls")
+        .and_then(|c| c.strip_suffix(')'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Whether `e`, assigned to `v`, is `v <> [..]` with a non-empty literal that does not read

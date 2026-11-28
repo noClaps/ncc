@@ -135,7 +135,8 @@
    written straight into the reserved room, element by element, without being built. This is done only when `e`
    cannot change `x`: it does not assign `x`, and when `x` is a global or a shared local, it
    calls nothing. Strings record the capacity of their inline buffer (`cap`, 0 for static
-   strings) for this.
+   strings) for this. String literals are static, with a reference count that is never
+   changed, so release builds store them without retaining them.
    Release builds also shrink the binary without slowing it down. They compile with
    `-ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables`.
    They link executables with the target's dead-stripping and symbol-stripping flags: on macOS,
