@@ -57,7 +57,9 @@
    - *Scalar replacement* (`sra.rs`): a struct or tuple local that is built from a literal
      and only used through its fields (reads `p.x`, stores `p.x = e`) becomes one local per
      field, so inlined struct arguments are no longer built and copied. A local that is
-     read or assigned whole, captured, boxed or a parameter is left alone. It alternates
+     read whole, assigned anything but a literal, captured, boxed or a parameter is left
+     alone. A literal assigned whole stores each field once all of them are evaluated, through
+     a temporary for a field that a later one reads or may jump away from. It alternates
      with simplification, whose copy propagation removes the parameter copies inlining
      leaves, and nested literals are split in later rounds.
    - *Range analysis* (`checks.rs`): integer locals, and globals between the calls that may

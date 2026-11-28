@@ -239,3 +239,32 @@ fn bubble(int[] input) int[] {
   return xs
 }
 @println(bubble([5, one, 4, 2, 3, 0 - one]))
+
+// ---- whole assignments of split structs
+
+struct Pt {
+  int x
+  int y
+}
+fn risky(int i) int! {
+  if {
+    i % 3 == 0 -> { throw "three" }
+    _ -> {}
+  }
+  return i
+}
+// a later field that may jump away keeps the earlier ones as they were
+fn walk(int n) int {
+  mut Pt p = Pt{.x = 0, .y = 0}
+  mut int i = 0
+  while i < n {
+    i = i + 1
+    p = Pt{.x = p.x + 1, .y = risky(i) catch _ { continue }}
+  }
+  return p.x * 100 + p.y
+}
+@println(walk(one * 10))
+// fields are evaluated before any is stored
+mut Pt q = Pt{.x = one, .y = one * 2}
+q = Pt{.x = q.y, .y = q.x}
+@println(q.x, " ", q.y)
