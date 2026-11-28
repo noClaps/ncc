@@ -116,6 +116,9 @@ pub struct CGen<'p> {
     /// Arrays made unique before the loops being generated, which nothing in those loops can
     /// make shared again: their element stores need no copy-on-write check
     unique: Vec<VarRef>,
+    /// release builds: `let`s of immutable locals that borrow the value they are given, which
+    /// outlives them unchanged, instead of taking a reference of their own (see `borrows`)
+    borrowed: HashSet<*const Stmt>,
     /// the managed parameters some tail call replaces, with their types' helper ids: owned by
     /// the function once `tc_own` is set
     tail_own: Vec<(LocalId, TyId)>,
@@ -162,6 +165,7 @@ pub fn generate(
         embeds: 0,
         tail: HashMap::new(),
         unique: vec![],
+        borrowed: HashSet::new(),
         tail_own: vec![],
     };
     let mut noreturn: HashSet<String> = (0..p.funcs.len())
@@ -695,9 +699,61 @@ impl<'p> CGen<'p> {
     // ------------------------------------------------------------ statements
 
     fn block_stmts(&mut self, b: &Block) {
+        if self.release {
+            for (k, s) in b.stmts.iter().enumerate() {
+                if let SK::Let(Some(VarRef::Local(l)), e) = &s.kind
+                    && self.borrows(*l, e, &b.stmts[k + 1..])
+                {
+                    self.borrowed.insert(std::ptr::from_ref(s));
+                }
+            }
+        }
         for s in &b.stmts {
             self.stmt(s);
         }
+    }
+
+    /// Whether local `l`, declared with the value of `e` and in scope for `rest`, can borrow
+    /// that value instead of retaining it. `e` reads a variable, or an element or field of
+    /// one, which was declared before `l` and so outlives it, and which `rest` cannot change,
+    /// so the value stays referenced by it. `l` is never assigned, boxed or captured, and code
+    /// that keeps its value (a store, a call argument, a `return`) retains it as it does any
+    /// variable's.
+    fn borrows(&self, l: LocalId, e: &Expr, rest: &[Stmt]) -> bool {
+        let loc = &self.p.funcs[self.func].locals[l];
+        if loc.mutable || loc.kind != LocalKind::Normal || loc.boxed || !self.managed(e.ty) {
+            return false;
+        }
+        let captured = (self.p.funcs.iter())
+            .filter(|g| g.parent == Some(self.func))
+            .any(|g| g.captures.iter().any(|c| c.outer == l));
+        if captured {
+            return false;
+        }
+        fn root(p: &Program, e: &Expr) -> Option<VarRef> {
+            match &e.kind {
+                EK::Var(v) => Some(*v),
+                EK::Unchecked(x) | EK::Field(x, _) | EK::TupleIndex(x, _) => root(p, x),
+                EK::Index(b, _)
+                    if matches!(
+                        p.types.kind(p.types.base(b.ty)),
+                        TyKind::Array(_) | TyKind::Fixed(..)
+                    ) =>
+                {
+                    root(p, b)
+                }
+                _ => None,
+            }
+        }
+        let Some(a) = root(self.p, e) else {
+            return false;
+        };
+        let shared = match a {
+            VarRef::Local(x) => !self.p.funcs[self.func].locals[x].unshared(),
+            VarRef::Global(_) => true,
+        };
+        let w = crate::opt::util::Writes::of_stmts(rest);
+        !w.vars.contains(&a) && !(shared && w.calls)
     }
 
     fn block(&mut self, b: &Block) {
@@ -823,6 +879,12 @@ impl<'p> CGen<'p> {
                         self.line(format!("nc_mutex *{m} = nc_mutex_new(&ti_{ih});"));
                         self.line(format!("*({ic} *){m}->val = {o};"));
                         self.declare(var, m);
+                    } else if !val.owned && self.borrowed.contains(&std::ptr::from_ref(s)) {
+                        let VarRef::Local(l) = var else { unreachable!() };
+                        let n = self.lname(l);
+                        let c = self.ct(e.ty);
+                        self.line(format!("{c} {n} = {};", val.code));
+                        self.line(format!("(void){n};"));
                     } else {
                         let o = self.own(val, e.ty);
                         self.declare(var, o);

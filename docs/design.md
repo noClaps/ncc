@@ -122,6 +122,12 @@
    so a value that a later operand may change, by assigning a variable it reads or by a call
    when it reads a global or shared local, is first held in a temporary (`o3`, or a retained
    one when it is managed). In `a <> grow()`, where `grow` assigns `a`, the old `a` is used.
+   In release builds, an immutable local declared with a variable, or an element or field
+   of one, borrows that value instead of retaining it (and releasing it at the end of its
+   scope), when the variable was declared before it and nothing in the local's scope can
+   change the variable: it is not assigned or stored into there, and when it is a global or
+   a shared local, nothing is called. A local that is boxed or captured takes its own
+   reference.
    In every mode, `x = x <> e` on a dynamic array or string, where `x` is a variable or a
    field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
    the only reference to its value, growing its buffer geometrically, so a loop of appends
