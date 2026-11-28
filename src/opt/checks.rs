@@ -18,7 +18,8 @@
 //! condition gives `y <= x` for such an `x`. An array filled in a loop as it counts is then
 //! known to be long enough after it. An index that passed its check, `a[x + k]`, gives
 //! `x + k < a.len` (and `x + k >= 0`) from there on, so the same element is read or stored
-//! again without a check, and `x + k` cannot overflow.
+//! again without a check, and `x + k` cannot overflow. `x - y` cannot overflow where
+//! `y < x` (with `y` not negative, for `int`).
 //!
 //! Locals that no other code can change (not captured or aliased) are tracked, and globals
 //! unless the program spawns tasks: what is known about a global is forgotten at each call
@@ -343,6 +344,24 @@ impl Checks<'_> {
         let cast = Expr::new(EK::Cast(Box::new(inner)), UINT, span);
         *i = Expr::new(EK::Unchecked(Box::new(cast)), UINT, span);
         self.changed = true;
+    }
+
+    /// Whether `y <= x` is known for the variables `y` and `x`: `Some(true)` when `y < x`.
+    fn ordered(&self, st: &State, y: &Expr, x: &Expr) -> Option<bool> {
+        let env = st.as_ref()?;
+        let (EK::Var(y), EK::Var(x)) = (
+            &value_of(&self.p.types, y).kind,
+            &value_of(&self.p.types, x).kind,
+        ) else {
+            return None;
+        };
+        if !self.tracked(*y) || !self.tracked(*x) {
+            return None;
+        }
+        if y == x {
+            return Some(false);
+        }
+        env.lt.contains(&(*y, Bound::Var(*x))).then_some(true)
     }
 
     /// Indexing array `a` with `i` passed its check (with `i` not negative): `i < a.len`
@@ -723,7 +742,10 @@ impl Checks<'_> {
                 }
                 // the flag drops the upper bound check; the lower one goes with the sign
                 self.non_negative(i);
-                if self.len_var(&Expr::new(EK::Var(v), self.var_ty(v), i.span)).is_some() {
+                if self
+                    .len_var(&Expr::new(EK::Var(v), self.var_ty(v), i.span))
+                    .is_some()
+                {
                     self.learn_index(st, v, i);
                 }
             }
@@ -911,7 +933,17 @@ impl Checks<'_> {
                 if !matches!(ty, INT | UINT | BYTE) || a.ty != b.ty {
                     return (t, false);
                 }
-                arith(op, ra, rb, t)
+                let (r, safe) = arith(op, ra, rb, t);
+                if op == BinOp::Sub && !safe {
+                    // `x - y` with `y < x` (or `y` being `x`), `y` not negative, is in `0..=x`
+                    if let Some(strict) = self.ordered(st, b, a)
+                        && rb.0 >= 0
+                    {
+                        let lo = if strict { 1 } else { 0 };
+                        return ((lo, (ra.1 - rb.0).max(lo)), true);
+                    }
+                }
+                (r, safe)
             }
             EK::Unary(UnOp::Neg, a) if ty == INT => {
                 let r = self.expr(a, st);

@@ -76,6 +76,8 @@
      All of this is forgotten when the array or the integer changes in any other way.
      An index that passed its check gives `x + k < a.len` from there on, so reading or storing
      `a[x + k]` again, or `a[x]`, needs no check, and neither does `x + k` itself.
+     A subtraction `x - y` needs no check where `y < x` is known (with `y` not negative,
+     for `int`).
    - *CSE and LICM* (`cse.rs`): a *value expression* has a primitive type and is built from
      variables nothing else can change, arithmetic, comparisons, numeric conversions,
      lengths, fields and array indexing. When one is evaluated again in a block before its
