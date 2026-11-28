@@ -99,6 +99,9 @@
    a slice, goes to its unchecked `_u` forms (`nc_str_at_u`); indexing an ASCII string reads
    its byte directly. Debug builds keep the helper calls (`nc_add_i64`, `nc_arr_at`), which
    read more easily.
+   A `for` loop reads the length of an array or string, or the keys of a map, once before
+   its body runs, so it takes no reference to the value it iterates: element stores in the
+   body find the array unshared and write in place, instead of copying it first.
    Operands (of operators, calls, literals, and the base of an index or slice) are evaluated
    left to right. The C for a value can read its variables after later operands have run,
    so a value that a later operand may change, by assigning a variable it reads or by a call

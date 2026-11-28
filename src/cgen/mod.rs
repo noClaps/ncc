@@ -847,12 +847,11 @@ impl<'p> CGen<'p> {
                 body,
             } => {
                 self.line("{");
+                // only the length, or the keys of a map, is read from the iterated value, before
+                // the body runs: it needs no reference of its own, which would also make the
+                // body's element stores copy the whole array
                 let it = self.expr(iter);
-                // snapshot of the iterated value
-                let snap = self.own(it, iter.ty);
-                let ic = self.tg.ct(iter.ty);
-                let sv = self.decl(&ic, "it", &snap);
-                self.push_clean(sv.clone(), CleanKind::Release(self.h(iter.ty)), false);
+                let sv = self.bind(iter.ty, &it);
                 let n = self.fresh("n");
                 let i = self.fresh("i");
                 // the loop variable's type and value
