@@ -747,3 +747,190 @@ fn release_optimisations() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// A C compiler command with `flags` added, when it can build and run a program with them.
+fn cc_with(flags: &str, dir: &Path) -> Option<String> {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let cmd = format!("{cc} {flags}");
+    let src = dir.join("probe.c");
+    let exe = dir.join("probe");
+    std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+    let mut parts = cmd.split_whitespace();
+    let built = Command::new(parts.next().unwrap())
+        .args(parts)
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .is_ok_and(|s| s.success());
+    (built && Command::new(&exe).status().is_ok_and(|s| s.success())).then_some(cmd)
+}
+
+/// The programs that run: those with an expected output (`name.out`) in `tests/programs`, and
+/// the release optimisation tests in `tests/opt` and the panicking ones in `tests/panic`, which
+/// may stop at a panic.
+fn finishing_programs() -> Vec<(PathBuf, Option<String>)> {
+    let mut out = vec![];
+    for dir in [root().join("programs"), root().join("programs/modproj")] {
+        for o in sorted_files(&dir, ".out") {
+            let name = o.file_name().unwrap().to_string_lossy().into_owned();
+            if name.ends_with(".test.out") {
+                continue;
+            }
+            let src = dir.join(name.replace(".out", ".nc"));
+            out.push((src, Some(std::fs::read_to_string(&o).unwrap())));
+        }
+    }
+    for dir in ["opt", "panic"] {
+        out.extend(
+            sorted_files(&root().join(dir), ".nc")
+                .into_iter()
+                .map(|s| (s, None)),
+        );
+    }
+    out
+}
+
+/// Every program that runs, built in debug and release mode, under
+/// AddressSanitizer and UndefinedBehaviorSanitizer: no out-of-bounds or freed memory is
+/// touched, nothing is freed twice, and no undefined behaviour happens. Leaks are found by
+/// LeakSanitizer where ASan has it (Linux), and by `leaks --atExit` on macOS, on a build
+/// without sanitizers. Skipped, with a note, where the C compiler has no sanitizers.
+#[test]
+fn memory_checks() {
+    let dir = std::env::temp_dir().join(format!("ncc-mem-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let macos = cfg!(target_os = "macos");
+    let Some(san) = cc_with(
+        "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g",
+        &dir,
+    ) else {
+        eprintln!("memory_checks: the C compiler has no sanitizers, skipped");
+        return;
+    };
+    let leaks_tool = macos
+        && Command::new("leaks")
+            .arg("--help")
+            .output()
+            .is_ok_and(|o| !o.stdout.is_empty() || !o.stderr.is_empty());
+    let programs = finishing_programs();
+    let failures = std::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| {
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((src, expected)) = programs.get(k) else {
+                        break;
+                    };
+                    for release in [false, true] {
+                        let tag = format!(
+                            "{} ({})",
+                            src.display(),
+                            if release { "release" } else { "debug" }
+                        );
+                        let exe = dir.join(format!("p{k}{}", if release { "r" } else { "d" }));
+                        let errs =
+                            check_memory(src, expected.as_deref(), release, &exe, &san, leaks_tool);
+                        failures
+                            .lock()
+                            .unwrap()
+                            .extend(errs.into_iter().map(|e| format!("{tag}: {e}")));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The memory errors and leaks of program `src`, built to `exe`.
+fn check_memory(
+    src: &Path,
+    expected: Option<&str>,
+    release: bool,
+    exe: &Path,
+    san: &str,
+    leaks_tool: bool,
+) -> Vec<String> {
+    let build = |cc: Option<&str>, exe: &Path| {
+        let mut c = ncc_cmd();
+        c.arg("build");
+        if release {
+            c.arg("-r");
+        }
+        if let Some(cc) = cc {
+            c.env("CC", cc);
+        }
+        let out = c.arg("-o").arg(exe).arg(src).output().unwrap();
+        out.status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("build failed:\n{}", String::from_utf8_lossy(&out.stderr)))
+    };
+    let mut errs = vec![];
+    if let Err(e) = build(Some(san), exe) {
+        return vec![e];
+    }
+    let out = Command::new(exe)
+        // macOS's ASan has no leak detection: `leaks` checks there instead
+        .env(
+            "ASAN_OPTIONS",
+            if cfg!(target_os = "macos") {
+                "detect_leaks=0"
+            } else {
+                "detect_leaks=1"
+            },
+        )
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // a program with no expected output may stop at a panic (exit 101) or with the exit code
+    // its `// expect-exit:` header gives, on purpose; what it still holds then is not leaked
+    let code = out.status.code();
+    let declared = std::fs::read_to_string(src).ok().and_then(|t| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("// expect-exit: "))
+            .and_then(|n| n.trim().parse().ok())
+    });
+    let panicked = expected.is_none() && (code == Some(101) || code.is_some() && code == declared);
+    if !(out.status.success() || panicked)
+        || stderr.contains("Sanitizer")
+        || stderr.contains("runtime error:")
+    {
+        errs.push(format!(
+            "sanitizers (exit {:?}):\n{stderr}",
+            out.status.code()
+        ));
+    } else if let Some(exp) = expected
+        && stdout != exp
+    {
+        errs.push(format!(
+            "output differs:\n--- expected\n{exp}\n--- got\n{stdout}"
+        ));
+    }
+    if leaks_tool && !panicked {
+        let plain = exe.with_extension("plain");
+        match build(None, &plain) {
+            Err(e) => errs.push(e),
+            Ok(()) => {
+                let out = Command::new("leaks")
+                    .args(["--atExit", "--"])
+                    .arg(&plain)
+                    .output()
+                    .unwrap();
+                let report = String::from_utf8_lossy(&out.stdout);
+                if !report.contains(" 0 leaks for ") {
+                    errs.push(format!("leaks:\n{report}"));
+                }
+            }
+        }
+    }
+    errs
+}

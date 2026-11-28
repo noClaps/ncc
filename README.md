@@ -60,4 +60,6 @@ cargo test
 The end-to-end tests in `tests/programs.rs` compile and run the sample programs in
 `tests/programs` (comparing against `.out` files in debug and release mode), check that the
 programs in `tests/fail` are rejected with the expected diagnostics, and check runtime
-panics in `tests/panic`. `tests/lsp.rs` drives `ncc lsp` over stdio.
+panics in `tests/panic`. Every program that runs is also built in both modes under
+AddressSanitizer and UndefinedBehaviorSanitizer, and checked for leaks (by LeakSanitizer on
+Linux, by `leaks --atExit` on macOS). `tests/lsp.rs` drives `ncc lsp` over stdio.
