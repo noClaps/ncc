@@ -3,7 +3,8 @@
 // reject-c: nc_arr_at
 // reject-c: nc_index
 // reject-c: nc_u64_to_i64
-// expect-count: 1 nc_add_i64
+// reject-c: > (uint64_t)INT64_MAX
+// expect-count: 1 ckd_add(
 str[] args = @args()
 int[] xs = [1, 2, @as(int, args.len)]
 mut int s = 0

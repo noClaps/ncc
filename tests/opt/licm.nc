@@ -1,7 +1,7 @@
 // Loop-invariant code is computed once, before the loop.
-// expect-order: nc_mul_i64 ;; for (;;)
+// expect-order: ckd_mul( ;; for (;;)
 // expect-order: / INT64_C(3) ;; for (;;)
-// expect-count: 1 nc_mul_i64
+// expect-count: 1 ckd_mul(
 int n = @as(int, @args().len)
 int k = n + 5
 mut int s = 0

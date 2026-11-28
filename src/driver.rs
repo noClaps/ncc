@@ -244,7 +244,7 @@ fn compile(
             }
         }
     }
-    let (c_src, header) = cgen::generate(p, sm, mode, &externs);
+    let (c_src, header) = cgen::generate(p, sm, mode, release, &externs);
     if format == Format::C {
         let r = std::fs::write(out, c_src);
         let r = r.map_err(|e| eprintln!("error: cannot write `{}`: {e}", out.display()));

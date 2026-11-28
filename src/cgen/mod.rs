@@ -104,6 +104,8 @@ pub struct CGen<'p> {
     c_main: bool,
     /// functions used as values (`nc_fn`), which take a closure environment parameter
     value_fns: HashSet<FuncId>,
+    /// release build: checks are written out inline instead of calling runtime helpers
+    release: bool,
     /// the program uses `@args`, so `main` records `argc`/`argv`
     uses_args: bool,
     embeds: usize,
@@ -127,6 +129,7 @@ pub fn generate(
     p: &Program,
     sm: &SourceMap,
     mode: Mode,
+    release: bool,
     externs: &[ExternSource],
 ) -> (String, String) {
     let mut g = CGen {
@@ -149,6 +152,7 @@ pub fn generate(
         fut_sites: 0,
         c_main: false,
         value_fns: HashSet::new(),
+        release,
         uses_args: false,
         embeds: 0,
         tail: HashMap::new(),
@@ -1205,6 +1209,14 @@ impl<'p> CGen<'p> {
                 v.code = typed_int(v.code, a.ty, &self.p.types);
                 let loc = self.loc(e.span);
                 let b = self.p.types.base(ty);
+                // a negated literal stays an expression (see `is_plain_value`)
+                if (*op, b) == (UnOp::Neg, INT) && self.release && !matches!(a.kind, EK::Lit(_)) {
+                    let x = self.decl("int64_t", "x", &v.code);
+                    self.line(format!(
+                        "if ({x} == INT64_MIN) nc_panic(\"integer overflow\", {loc});"
+                    ));
+                    return CVal::b(format!("(-{x})"));
+                }
                 CVal::b(match (op, b) {
                     (UnOp::Neg, INT) => format!("nc_neg_i64({}, {loc})", v.code),
                     (UnOp::Neg, _) => format!("(-{})", v.code),
@@ -1708,6 +1720,10 @@ impl<'p> CGen<'p> {
             _ => "",
         };
         let code = match op {
+            // release builds check inline, without a call to the runtime
+            Add | Sub | Mul | Div | Mod if !s.is_empty() && self.release => {
+                return self.checked_inline(op, a.ty, x, y, &loc);
+            }
             // checked integer arithmetic: `nc_add_i64` and so on
             Add | Sub | Mul | Div | Mod | Pow | Shl | Shr if !s.is_empty() => {
                 let name = format!("{op:?}").to_lowercase();
@@ -1746,6 +1762,47 @@ impl<'p> CGen<'p> {
             }
         };
         CVal::b(code)
+    }
+
+    /// Checked `x op y` on integers of type `t`, written out as statements (release builds): the
+    /// same checks and messages as the runtime's `nc_add_i64` and so on.
+    fn checked_inline(&mut self, op: BinOp, t: TyId, x: String, y: String, loc: &str) -> CVal {
+        let t = self.p.types.base(t);
+        let c = match t {
+            INT => "int64_t",
+            UINT => "uint64_t",
+            _ => "uint8_t",
+        };
+        let x = typed_int(x, t, &self.p.types);
+        let y = typed_int(y, t, &self.p.types);
+        let r = self.fresh("ov");
+        let ovf = format!("nc_panic(\"integer overflow\", {loc});");
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let ckd = format!("ckd_{}", format!("{op:?}").to_lowercase());
+                self.line(format!("{c} {r};"));
+                self.line(format!("if ({ckd}(&{r}, {x}, {y})) {ovf}"));
+            }
+            _ => {
+                // the operands are evaluated once each, before the tests
+                let a = self.decl(c, "a", &x);
+                let b = self.decl(c, "b", &y);
+                self.line(format!(
+                    "if ({b} == 0) nc_panic(\"division by zero\", {loc});"
+                ));
+                let sym = op.symbol();
+                if t == INT && op == BinOp::Div {
+                    self.line(format!("if ({a} == INT64_MIN && {b} == -1) {ovf}"));
+                    self.line(format!("{c} {r} = {a} / {b};"));
+                } else if t == INT {
+                    // `INT64_MIN % -1` is undefined in C; the result is 0
+                    self.line(format!("{c} {r} = {b} == -1 ? 0 : {a} % {b};"));
+                } else {
+                    self.line(format!("{c} {r} = ({c})({a} {sym} {b});"));
+                }
+            }
+        }
+        CVal::b(r)
     }
 
     /// An operation whose check the optimiser proved to pass (see `EK::Unchecked`), written as
@@ -1836,6 +1893,20 @@ impl<'p> CGen<'p> {
             }
             (BYTE, TyKind::Char | TyKind::Int | TyKind::UInt) | (INT | UINT, TyKind::Float) => {
                 CVal::b(format!("({}){c}", self.tg.ct(to)))
+            }
+            (INT, TyKind::UInt) if self.release => {
+                let x = self.decl("int64_t", "x", c);
+                self.line(format!(
+                    "if ({x} < 0) nc_panic(\"negative value cannot be converted to uint\", {loc});"
+                ));
+                CVal::b(format!("((uint64_t){x})"))
+            }
+            (UINT, TyKind::Int) if self.release => {
+                let x = self.decl("uint64_t", "x", c);
+                self.line(format!(
+                    "if ({x} > (uint64_t)INT64_MAX) nc_panic(\"value out of range for int\", {loc});"
+                ));
+                CVal::b(format!("((int64_t){x})"))
             }
             (INT, TyKind::UInt) => CVal::b(format!("nc_i64_to_u64({c}, {loc})")),
             (UINT, TyKind::Int) => CVal::b(format!("nc_u64_to_i64({c}, {loc})")),
