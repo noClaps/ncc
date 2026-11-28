@@ -84,7 +84,8 @@
    `-O0 -g -fno-omit-frame-pointer`; release builds use `-O3 -DNDEBUG`. The C is already
    optimised by then, so `-O3` only adds what depends on the target machine (register
    allocation, instruction selection, vectorisation). `NCC_BACKEND_OPT` overrides the level.
-   Release builds also write the checks of integer arithmetic, negation, `int`/`uint`
+   Release builds also write the checks of integer arithmetic (shifts and powers included:
+   a power by squaring, unrolled for a constant exponent), negation, `int`/`uint`
    conversions, array and string indexing (bounds, negative indices, `$` of an empty
    sequence), element stores and slices inline (`ckd_add` and an `nc_panic` call, say)
    instead of calling the runtime's checked helpers, so they cost no call even when the C

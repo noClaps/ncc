@@ -1798,7 +1798,7 @@ impl<'p> CGen<'p> {
         };
         let code = match op {
             // release builds check inline, without a call to the runtime
-            Add | Sub | Mul | Div | Mod if !s.is_empty() && self.release => {
+            Add | Sub | Mul | Div | Mod | Pow | Shl | Shr if !s.is_empty() && self.release => {
                 return self.checked_inline(op, a.ty, x, y, &loc);
             }
             // checked integer arithmetic: `nc_add_i64` and so on
@@ -1855,6 +1855,8 @@ impl<'p> CGen<'p> {
         let r = self.fresh("ov");
         let ovf = format!("nc_panic(\"integer overflow\", {loc});");
         match op {
+            BinOp::Shl | BinOp::Shr => return self.shift_inline(op, t, c, &x, &y, loc),
+            BinOp::Pow => return self.pow_inline(t, c, &x, &y, loc),
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 let ckd = format!("ckd_{}", format!("{op:?}").to_lowercase());
                 self.line(format!("{c} {r};"));
@@ -1879,6 +1881,118 @@ impl<'p> CGen<'p> {
                 }
             }
         }
+        CVal::b(r)
+    }
+
+    /// Checked `x << y` or `x >> y` (release builds), as the runtime's `nc_shl_i64` and so on:
+    /// the amount must be below the width, and a left shift must not lose bits.
+    fn shift_inline(&mut self, op: BinOp, t: TyId, c: &str, x: &str, y: &str, loc: &str) -> CVal {
+        let bits: i128 = if t == BYTE { 8 } else { 64 };
+        let a = self.decl(c, "a", x);
+        let n = match c_int_lit(y) {
+            Some(k) if (0..bits).contains(&k) => k.to_string(),
+            _ => {
+                let n = self.decl(c, "n", y);
+                let neg = if t == INT {
+                    format!("{n} < 0 || ")
+                } else {
+                    String::new()
+                };
+                self.line(format!(
+                    "if ({neg}{n} >= {bits}) nc_panic(\"shift amount out of range\", {loc});"
+                ));
+                n
+            }
+        };
+        let ovf = format!("nc_panic(\"integer overflow\", {loc});");
+        let r = self.fresh("sh");
+        match (op, t) {
+            (BinOp::Shl, INT) => {
+                // shifting into the sign bit only keeps 0 and -1 representable
+                let big = format!("{n} == 63");
+                let big_r = format!("{a} == 0 ? 0 : INT64_MIN");
+                match c_int_lit(&n) {
+                    Some(63) => {
+                        self.line(format!("if ({a} != 0 && {a} != -1) {ovf}"));
+                        self.line(format!("int64_t {r} = {big_r};"));
+                    }
+                    Some(_) => {
+                        self.line(format!("int64_t {r};"));
+                        self.line(format!("if (ckd_mul(&{r}, {a}, INT64_C(1) << {n})) {ovf}"));
+                    }
+                    None => {
+                        self.line(format!("int64_t {r} = {big} ? ({big_r}) : 0;"));
+                        self.line(format!(
+                            "if ({big} ? ({a} != 0 && {a} != -1) : ckd_mul(&{r}, {a}, INT64_C(1) << {n})) {ovf}"
+                        ));
+                    }
+                }
+            }
+            (BinOp::Shr, INT) => {
+                // rounds towards negative infinity, without relying on C's signed shift
+                self.line(format!(
+                    "int64_t {r} = {a} >= 0 ? {a} >> {n} : ~(~{a} >> {n});"
+                ));
+            }
+            (BinOp::Shl, UINT) => {
+                self.line(format!("if ({n} > 0 && ({a} >> (64 - {n})) != 0) {ovf}"));
+                self.line(format!("uint64_t {r} = {a} << {n};"));
+            }
+            (BinOp::Shl, _) => {
+                self.line(format!("if (((unsigned){a} << {n}) > 0xFF) {ovf}"));
+                self.line(format!("uint8_t {r} = (uint8_t)({a} << {n});"));
+            }
+            _ => self.line(format!("{c} {r} = ({c})({a} >> {n});")),
+        }
+        CVal::b(r)
+    }
+
+    /// Checked `x ** y` on integers (release builds), as the runtime's `nc_pow_i64`: by
+    /// squaring, checking each multiplication. A constant exponent is unrolled.
+    fn pow_inline(&mut self, t: TyId, c: &str, x: &str, y: &str, loc: &str) -> CVal {
+        let ovf = format!("nc_panic(\"integer overflow\", {loc});");
+        let r = self.fresh("pw");
+        if let Some(k) = c_int_lit(y).filter(|k| (0..=64).contains(k)) {
+            // the runtime's loop, run here: multiply by the base at each set bit
+            let mut base = self.decl(c, "a", x);
+            if k == 0 {
+                self.line(format!("{c} {r} = 1;"));
+            }
+            let mut e = k;
+            // the result is 1 until the first set bit: multiplying by it cannot overflow
+            let mut first = true;
+            while e > 0 {
+                if e & 1 == 1 {
+                    if first {
+                        self.line(format!("{c} {r} = {base};"));
+                        first = false;
+                    } else {
+                        self.line(format!("if (ckd_mul(&{r}, {r}, {base})) {ovf}"));
+                    }
+                }
+                e >>= 1;
+                if e > 0 {
+                    let sq = self.fresh("sq");
+                    self.line(format!("{c} {sq};"));
+                    self.line(format!("if (ckd_mul(&{sq}, {base}, {base})) {ovf}"));
+                    base = sq;
+                }
+            }
+            return CVal::b(r);
+        }
+        let a = self.decl(c, "a", x);
+        let e = self.decl(c, "e", y);
+        if t == INT {
+            self.line(format!(
+                "if ({e} < 0) nc_panic(\"negative exponent\", {loc});"
+            ));
+        }
+        self.line(format!("{c} {r} = 1;"));
+        self.line(format!("while ({e} > 0) {{"));
+        self.line(format!("if (({e} & 1) && ckd_mul(&{r}, {r}, {a})) {ovf}"));
+        self.line(format!("{e} >>= 1;"));
+        self.line(format!("if ({e} > 0 && ckd_mul(&{a}, {a}, {a})) {ovf}"));
+        self.line("}");
         CVal::b(r)
     }
 
@@ -2326,6 +2440,22 @@ fn typed_int(code: String, ty: TyId, types: &Types) -> String {
         UINT => format!("UINT64_C({code})"),
         _ => code,
     }
+}
+
+/// The value of a C integer literal as written by the backend (`5`, `INT64_C(5)`,
+/// `UINT64_C(5)`, `(uint8_t)5`).
+fn c_int_lit(code: &str) -> Option<i128> {
+    let inner = code
+        .strip_prefix("INT64_C(")
+        .or_else(|| code.strip_prefix("UINT64_C("))
+        .and_then(|c| c.strip_suffix(')'))
+        .or_else(|| code.strip_prefix("(uint8_t)"))
+        .unwrap_or(code);
+    let digits = inner.strip_prefix('-').unwrap_or(inner);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    inner.parse().ok()
 }
 
 /// The negation of the C condition `c`.
