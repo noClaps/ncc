@@ -67,6 +67,7 @@ fn frontend(file: &Path, sm: &mut SourceMap, release: bool, codegen: bool) -> Op
                 }
             }
             if release && errors.is_empty() {
+                crate::opt::run(&mut p, sm);
                 // dropping unused imported initialisers can make more code dead, and the reverse
                 crate::dce::run(&mut p);
                 while crate::shake::run(&mut p, entry_file) {
@@ -263,13 +264,17 @@ fn compile(
     let (prog, mut args) = cc_command();
     args.push("-std=c23".into());
     if release {
-        // -O3 for speed; the section and unwind flags only shrink the binary. Sections let
+        // -O3 for speed, though everything NC can optimise is optimised already (see `opt`),
+        // the C compiler only adds what depends on the machine; the section and unwind flags only shrink the binary. Sections let
         // the linker drop unused functions and data (see `release_link_flags`); unwind tables
         // are only needed by debuggers, profilers and C++ exceptions, none of which a release
         // NC binary relies on (panics in tests use longjmp).
+        // `NCC_BACKEND_OPT` overrides the level: the tests build at `-O0`, so that what they
+        // check is optimised by ncc itself and not by the C compiler
+        let level = std::env::var("NCC_BACKEND_OPT").unwrap_or_else(|_| "3".into());
+        args.push(format!("-O{level}"));
         args.extend(
             [
-                "-O3",
                 "-DNDEBUG",
                 "-ffunction-sections",
                 "-fdata-sections",

@@ -10,6 +10,7 @@ mod lexer;
 mod lint;
 mod lsp;
 mod modules;
+mod opt;
 mod parser;
 mod shake;
 mod tir;

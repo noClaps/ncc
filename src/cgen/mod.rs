@@ -818,9 +818,14 @@ impl<'p> CGen<'p> {
                 let hh = self.cleanup.len();
                 self.line("{");
                 let c = self.expr(cond);
-                let cv = self.decl("bool", "c", &c.code);
-                self.end_stmt(hh);
-                self.line(format!("if (!{cv}) break;"));
+                if self.cleanup.len() == hh {
+                    // nothing to release: test the condition directly
+                    self.line(format!("if ({}) break;", negate(&c.code)));
+                } else {
+                    let cv = self.decl("bool", "c", &c.code);
+                    self.end_stmt(hh);
+                    self.line(format!("if (!{cv}) break;"));
+                }
                 self.line("}");
                 let (brk, cont) = self.jump(*id, h, Some(hh), None);
                 self.block(body);
@@ -1377,6 +1382,14 @@ impl<'p> CGen<'p> {
                 }
             }
             EK::Retype(x) => self.expr(x),
+            EK::Unchecked(x) => self.unchecked(x),
+            EK::Bind(l, x) => {
+                let v = self.expr(x);
+                let c = self.ct(self.local(*l).ty);
+                let n = self.lname(*l);
+                self.line(format!("{c} {n} = {};", v.code));
+                CVal::b(n)
+            }
             EK::If(i) => self.if_expr(i, ty),
             EK::Else(o, fb) => self.else_expr(o, fb, ty),
             EK::Catch(x, local, b, id) => self.catch_expr(x, *local, b, *id, ty),
@@ -1733,6 +1746,62 @@ impl<'p> CGen<'p> {
             }
         };
         CVal::b(code)
+    }
+
+    /// An operation whose check the optimiser proved to pass (see `EK::Unchecked`), written as
+    /// the plain C operation.
+    fn unchecked(&mut self, e: &Expr) -> CVal {
+        let ints = |t: TyId| matches!(t, INT | UINT | BYTE);
+        match &e.kind {
+            EK::Binary(
+                op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod),
+                a,
+                b,
+            ) if ints(self.p.types.base(a.ty)) => {
+                let x = self.expr(a).code;
+                let y = self.expr(b).code;
+                let x = typed_int(x, a.ty, &self.p.types);
+                let y = typed_int(y, b.ty, &self.p.types);
+                let code = format!("({x} {} {y})", op.symbol());
+                CVal::b(if self.p.types.base(a.ty) == BYTE {
+                    format!("((uint8_t){code})")
+                } else {
+                    code
+                })
+            }
+            EK::Unary(UnOp::Neg, a) if self.p.types.base(a.ty) == INT => {
+                let x = self.expr(a).code;
+                CVal::b(format!("(-{})", typed_int(x, a.ty, &self.p.types)))
+            }
+            EK::Cast(x)
+                if matches!(
+                    (self.p.types.base(x.ty), self.p.types.base(e.ty)),
+                    (INT, UINT) | (UINT, INT)
+                ) =>
+            {
+                let v = self.expr(x).code;
+                let c = self.ct(e.ty);
+                CVal::b(format!("(({c}){v})"))
+            }
+            EK::Index(b, idx)
+                if matches!(
+                    self.p.types.kind(self.p.types.base(b.ty)),
+                    TyKind::Array(_) | TyKind::Fixed(..)
+                ) =>
+            {
+                let bv = self.expr(b);
+                let bn = self.bind(b.ty, &bv);
+                let ec = self.ct(e.ty);
+                let i = self.expr(idx).code;
+                let i = if self.p.types.base(idx.ty) == INT {
+                    format!("(uint64_t){i}")
+                } else {
+                    i
+                };
+                CVal::b(format!("((({ec} *){bn}->data)[{i}])"))
+            }
+            _ => self.expr(e),
+        }
     }
 
     /// Whether `x` equals `y`, both of type `t`, or differs if `ne`: binds tighter than `&&`

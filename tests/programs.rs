@@ -7,12 +7,20 @@ fn ncc() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_ncc"))
 }
 
+/// An `ncc` command. Release builds are optimised by ncc alone (see `opt`): the C compiler
+/// runs at `-O0`.
+fn ncc_cmd() -> Command {
+    let mut c = Command::new(ncc());
+    c.env("NCC_BACKEND_OPT", "0");
+    c
+}
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests")
 }
 
 fn run(args: &[&str], file: &Path) -> (String, String, i32) {
-    let out = Command::new(ncc())
+    let out = ncc_cmd()
         .args(args)
         .arg(file)
         .output()
@@ -135,7 +143,7 @@ fn partial_folds() {
     let dir = std::env::temp_dir().join(format!("ncc-folds-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("folding.c");
-    let status = Command::new(ncc())
+    let status = ncc_cmd()
         .args(["build", "-r", "-f", "c", "-o"])
         .arg(&out)
         .arg(root().join("programs/folding.nc"))
@@ -172,7 +180,7 @@ fn build_formats() {
     let src = root().join("programs/fib.nc");
     for (fmt, file) in [("c", "fib.c"), ("asm", "fib.s"), ("exe", "fib")] {
         let out = dir.join(file);
-        let status = Command::new(ncc())
+        let status = ncc_cmd()
             .args(["build", "-r", "-f", fmt, "-o"])
             .arg(&out)
             .arg(&src)
@@ -183,7 +191,7 @@ fn build_formats() {
     }
     // format inferred from the output extension
     let out = dir.join("inferred.c");
-    let status = Command::new(ncc())
+    let status = ncc_cmd()
         .args(["build", "-o"])
         .arg(&out)
         .arg(&src)
@@ -200,7 +208,7 @@ fn build_formats() {
 fn init_creates_project() {
     let dir = std::env::temp_dir().join(format!("ncc-init-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let status = Command::new(ncc())
+    let status = ncc_cmd()
         .args(["init", "--name", "demo"])
         .current_dir(&dir)
         .status()
@@ -215,18 +223,14 @@ fn init_creates_project() {
         std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
         ".nc/deps/\n"
     );
-    let out = Command::new(ncc())
+    let out = ncc_cmd()
         .args(["run", "main.nc"])
         .current_dir(&dir)
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "Hello, world!\n");
     // a second init refuses
-    let status = Command::new(ncc())
-        .args(["init"])
-        .current_dir(&dir)
-        .status()
-        .unwrap();
+    let status = ncc_cmd().args(["init"]).current_dir(&dir).status().unwrap();
     assert!(!status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -269,7 +273,7 @@ fn formatter_round_trip() {
     files.extend(sorted_files(&root().join("fail"), ".nc"));
     for src in files.into_iter().filter(|f| f.is_file()) {
         let text = std::fs::read_to_string(&src).unwrap();
-        let once = Command::new(ncc())
+        let once = ncc_cmd()
             .args(["fmt", "-o", "-"])
             .arg(&src)
             .output()
@@ -285,7 +289,7 @@ fn formatter_round_trip() {
             src.file_name().unwrap().to_string_lossy()
         ));
         std::fs::write(&tmp, &formatted).unwrap();
-        let check = Command::new(ncc())
+        let check = ncc_cmd()
             .args(["fmt", "--check"])
             .arg(&tmp)
             .status()
@@ -309,23 +313,19 @@ fn fmt_command() {
     let file = dir.join("a.nc");
     std::fs::write(&file, "int  x=1+2\n").unwrap();
     // --check reports unformatted files
-    let st = Command::new(ncc())
+    let st = ncc_cmd()
         .args(["fmt", "--check"])
         .arg(&file)
         .status()
         .unwrap();
     assert_eq!(st.code(), Some(1));
     // -o - prints to stdout without touching the file
-    let out = Command::new(ncc())
-        .args(["fmt", "-o"])
-        .arg(&file)
-        .output()
-        .unwrap();
+    let out = ncc_cmd().args(["fmt", "-o"]).arg(&file).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "int x = 1 + 2\n");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "int  x=1+2\n");
     // -o file writes there
     let other = dir.join("b.nc");
-    let st = Command::new(ncc())
+    let st = ncc_cmd()
         .args(["fmt", "-o"])
         .arg(&other)
         .arg(&file)
@@ -334,10 +334,10 @@ fn fmt_command() {
     assert!(st.success());
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "int x = 1 + 2\n");
     // default: in place
-    let st = Command::new(ncc()).arg("fmt").arg(&file).status().unwrap();
+    let st = ncc_cmd().arg("fmt").arg(&file).status().unwrap();
     assert!(st.success());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "int x = 1 + 2\n");
-    let st = Command::new(ncc())
+    let st = ncc_cmd()
         .args(["fmt", "--check"])
         .arg(&file)
         .status()
@@ -345,7 +345,7 @@ fn fmt_command() {
     assert!(st.success());
     // syntax errors are refused
     std::fs::write(&file, "int x = (\n").unwrap();
-    let st = Command::new(ncc()).arg("fmt").arg(&file).status().unwrap();
+    let st = ncc_cmd().arg("fmt").arg(&file).status().unwrap();
     assert!(!st.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -407,7 +407,7 @@ fn program_arguments() {
         "str[] a = @args()\nfor i in a {\n  if {\n    i > 0 -> { @println(a[i]) }\n    _ -> {}\n  }\n}\ntest \"sees args\" {\n  assert @args().len == 3\n}\n",
     )
     .unwrap();
-    let out = Command::new(ncc())
+    let out = ncc_cmd()
         .args(["run"])
         .arg(&src)
         .args(["--", "one", "two words", "--flag", "-r"])
@@ -423,7 +423,7 @@ fn program_arguments() {
         "one\ntwo words\n--flag\n-r\n"
     );
     // `-r` before `--` is still an option of `ncc run`
-    let out = Command::new(ncc())
+    let out = ncc_cmd()
         .args(["run", "-r"])
         .arg(&src)
         .args(["--", "x"])
@@ -431,7 +431,7 @@ fn program_arguments() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "x\n");
     // tests see them too
-    let out = Command::new(ncc())
+    let out = ncc_cmd()
         .arg("test")
         .arg(&src)
         .args(["--", "a", "b"])
@@ -493,7 +493,7 @@ fn release_removes_unobserved_code() {
         let nc = dir.join(format!("{name}.nc"));
         let c = dir.join(format!("{name}.c"));
         std::fs::write(&nc, src).unwrap();
-        let status = Command::new(ncc())
+        let status = ncc_cmd()
             .args(["build", "-r", "-f", "c", "-o"])
             .arg(&c)
             .arg(&nc)
@@ -528,7 +528,7 @@ fn release_folds_top_level_code() {
         let nc = dir.join(format!("{name}.nc"));
         let c = dir.join(format!("{name}.c"));
         std::fs::write(&nc, src).unwrap();
-        let status = Command::new(ncc())
+        let status = ncc_cmd()
             .args(["build", "-r", "-f", "c", "-o"])
             .arg(&c)
             .arg(&nc)
@@ -671,4 +671,78 @@ fn release_tree_shakes_imports() {
     let (out, err, code) = run(&["run", "-r"], &nc);
     assert_eq!((out.as_str(), code), ("2\n", 0), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each file in `tests/opt` is built to C in release mode and checked against its header:
+/// `// expect-c: s` (the C contains `s`), `// reject-c: s` (it does not),
+/// `// expect-count: n s` (`s` occurs `n` times outside definitions of the runtime) and
+/// `// expect-order: a ;; b` (the first `a` comes before the first `b` that follows the
+/// program's first function).
+#[test]
+fn release_optimisations() {
+    let dir = std::env::temp_dir().join(format!("ncc-opt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    for src in sorted_files(&root().join("opt"), ".nc") {
+        let out = dir.join("out.c");
+        let status = ncc_cmd()
+            .args(["build", "-r", "-f", "c", "-o"])
+            .arg(&out)
+            .arg(&src)
+            .status()
+            .unwrap();
+        if !status.success() {
+            failures.push(format!("{}: build failed", src.display()));
+            continue;
+        }
+        let c = std::fs::read_to_string(&out).unwrap();
+        // the program's own code: from the first NC function or `main` on
+        let start = c
+            .lines()
+            .position(|l| {
+                (l.starts_with("static ") && l.contains(" f") && l.ends_with('{'))
+                    && l.split_whitespace().any(|w| {
+                        let w = w.trim_start_matches('*');
+                        w.starts_with('f') && w[1..].starts_with(|c: char| c.is_ascii_digit())
+                    })
+                    || l.starts_with("int main(")
+            })
+            .unwrap_or(0);
+        let code: String = c.lines().skip(start).collect::<Vec<_>>().join("\n");
+        let text = std::fs::read_to_string(&src).unwrap();
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("// ") else {
+                continue;
+            };
+            let name = src.display();
+            if let Some(s) = rest.strip_prefix("expect-c: ") {
+                if !code.contains(s) {
+                    failures.push(format!("{name}: missing `{s}`:\n{code}"));
+                }
+            } else if let Some(s) = rest.strip_prefix("reject-c: ") {
+                if code.contains(s) {
+                    failures.push(format!("{name}: unexpected `{s}`:\n{code}"));
+                }
+            } else if let Some(s) = rest.strip_prefix("expect-count: ") {
+                let (n, s) = s.split_once(' ').unwrap();
+                let n: usize = n.parse().unwrap();
+                let got = code.matches(s).count();
+                if got != n {
+                    failures.push(format!(
+                        "{name}: `{s}` occurs {got} times, not {n}:\n{code}"
+                    ));
+                }
+            } else if let Some(s) = rest.strip_prefix("expect-order: ") {
+                let (a, b) = s.split_once(" ;; ").unwrap();
+                match (code.find(a), code.find(b)) {
+                    (Some(i), Some(j)) if i < j => {}
+                    _ => {
+                        failures.push(format!("{name}: `{a}` does not come before `{b}`:\n{code}"))
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

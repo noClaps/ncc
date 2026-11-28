@@ -226,6 +226,14 @@ pub(crate) fn pure(p: &Program, e: &Expr) -> bool {
         | EK::Len(a)
         | EK::Some(a)
         | EK::Retype(a) => pure(p, a),
+        // the inner operation is proven not to panic
+        EK::Unchecked(a) => {
+            let mut ok = true;
+            a.for_each_child(&mut |c| ok &= pure(p, c));
+            ok
+        }
+        // later code reads the local it declares
+        EK::Bind(..) => false,
         EK::Format(xs) | EK::Tuple(xs) | EK::Array(xs) | EK::Struct(xs) | EK::Variant(_, xs) => {
             xs.iter().all(|x| pure(p, x))
         }

@@ -32,7 +32,36 @@
    sub-expressions folded; inside a loop that stays, the variables it changes count as
    unknown. Panics are left to happen at run time. The fibonacci loop above, written as
    top-level code, compiles to `puts("55")`.
-6. **Dead code elimination** (`src/dce.rs`, release mode only): removes stores to variables
+6. **Optimisation** (`src/opt/`, release mode only): the C compiler is not relied on to
+   optimise. Everything NC's own semantics allow is done here, and the tests build release
+   output with the C compiler at `-O0` (`NCC_BACKEND_OPT=0`).
+   - *Inlining* (`inline.rs`): every direct call of a function that is not recursive
+     (directly or through other functions) is replaced by its body, whatever its size. The
+     body becomes a single-arm `if`: `let`s bind the parameters to the arguments, in order,
+     and each `return` becomes a `break` out of the `if`. Calls through a known function
+     value become direct calls first. A function that throws is inlined only into a `try`,
+     which passes its errors on unchanged. Functions with captures or nested functions are
+     left alone. Folding and propagation then run again over the inlined code.
+   - *Simplification* (`simplify.rs`): an inlined `if` whose only `break` ends its arm is
+     spliced into the enclosing block. When it sits inside a larger expression, it is first
+     moved into a `let` of its own, provided what runs before it in the statement has no
+     effect it could observe. Copies (`let x = y` where `y` cannot change while `x` is
+     read) are propagated.
+   - *Range analysis* (`checks.rs`): integer locals, and globals between the calls that may
+     change them, are tracked as intervals, with facts `x < y` and `x < a.len`. Loop and `if`
+     conditions, `assert`s and `and`/`or` operands narrow them, and loops are run to a fixed
+     point with widening. Arithmetic that cannot overflow or divide by zero, `int`/`uint`
+     conversions that cannot fail, and array indexing that is in bounds are marked
+     `EK::Unchecked` and written as the plain C operation.
+   - *CSE and LICM* (`cse.rs`): a *value expression* has a primitive type and is built from
+     variables nothing else can change, arithmetic, comparisons, numeric conversions,
+     lengths, fields and array indexing. When one is evaluated again in a block before its
+     variables change, the first evaluation is bound to a local where it runs
+     (`EK::Bind`), so a panic still happens there. A value expression in a loop that the loop
+     does not change is computed once before it, either when it cannot panic or when the
+     loop condition evaluates it before anything else. Checks dropped by range analysis are
+     proven only where they are, so moved code counts them as checked.
+7. **Dead code elimination** (`src/dce.rs`, release mode only): removes stores to variables
    that kept code never reads, and discarded expressions, when they have no effect. Effect-free
    code cannot print, call functions, loop, panic or jump; allocation counts as effect-free,
    because running out of memory is not observable behaviour. A program with no I/O, such as
@@ -40,7 +69,7 @@
    Within a block, an effect-free assignment is also removed when a later assignment
    overwrites it before anything reads it. A `let` overwritten this way is merged into the
    later assignment. Nested blocks that declare nothing are flattened into their parent.
-7. **Import tree shaking** (`src/shake.rs`, release mode only): the checker picks the imported
+8. **Import tree shaking** (`src/shake.rs`, release mode only): the checker picks the imported
    top-level statements to run before folding, so a use that folding or dead code
    elimination removes can leave an imported initialiser behind. This pass repeats the choice
    on the final program: starting from the entry module's code and tests, it follows the
@@ -49,10 +78,12 @@
    changes anything. Extern files whose functions are never reached are left out of the
    build. Unreached functions, types and runtime helpers are dropped from the C output by
    name in every mode (`src/cgen/prune.rs`).
-8. **C generation** (`src/cgen/`): emits one readable C23 translation unit with the runtime
+9. **C generation** (`src/cgen/`): emits one readable C23 translation unit with the runtime
    embedded (the public header `src/runtime/nc.h`, then the implementation
    `src/runtime/nc_impl.h`), then calls the C compiler. Debug builds use
-   `-O0 -g -fno-omit-frame-pointer`; release builds use `-O3 -DNDEBUG`, which also inlines.
+   `-O0 -g -fno-omit-frame-pointer`; release builds use `-O3 -DNDEBUG`. The C is already
+   optimised by then, so `-O3` only adds what depends on the target machine (register
+   allocation, instruction selection, vectorisation). `NCC_BACKEND_OPT` overrides the level.
    Release builds also shrink the binary without slowing it down. They compile with
    `-ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables`.
    They link executables with the target's dead-stripping and symbol-stripping flags: on macOS,

@@ -104,6 +104,13 @@ pub enum EK {
     Target,
     /// `@embed(path)`: the file's bytes, read at compile time
     Embed(std::rc::Rc<Vec<u8>>, std::path::PathBuf),
+    /// Release optimisation: an integer operation, conversion or index whose check (overflow,
+    /// division by zero, range, bounds) is proven to pass. Evaluates exactly like the inner
+    /// expression.
+    Unchecked(Box<Expr>),
+    /// Release optimisation: evaluate the expression, store it in a fresh local (declared
+    /// here) and give its value. Later uses of the same value read the local.
+    Bind(LocalId, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -308,6 +315,8 @@ macro_rules! for_each_child {
             | EK::Retype(a)
             | EK::Try(a)
             | EK::Await(a)
+            | EK::Unchecked(a)
+            | EK::Bind(_, a)
             | EK::Catch(a, ..) => $f(a),
             EK::Binary(_, a, b) | EK::Index(a, b) => {
                 $f(a);

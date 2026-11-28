@@ -214,6 +214,30 @@ impl<'p> Evaluator<'p> {
         Ok(())
     }
 
+    /// Fold and propagate again after other optimisations changed the program (release mode).
+    /// Panics found now are left to happen at run time: the program was checked already, and
+    /// code that became visible to the folder (an inlined call's unreachable branch, say) may
+    /// never run.
+    pub fn refold(p: &mut Program, sm: &SourceMap) {
+        let funcs = {
+            let mut ev = Evaluator::new(p, sm);
+            ev.init_gconst();
+            let mut funcs = p.funcs.clone();
+            for f in &mut funcs {
+                ev.lens.retain(|v, _| matches!(v, VarRef::Global(_)));
+                ev.fold_block(&mut f.body, &f.locals, &mut HashMap::new());
+            }
+            funcs
+        };
+        p.funcs = funcs;
+        let funcs = {
+            let mut ev = Evaluator::new(p, sm);
+            ev.init_gconst();
+            ev.propagate()
+        };
+        p.funcs = funcs;
+    }
+
     /// Constants for immutable globals with constant initialisers (in main, in order).
     fn init_gconst(&mut self) {
         let p = self.p;
@@ -1134,7 +1158,9 @@ impl<'p> Evaluator<'p> {
             }
             EK::Variant(i, xs) => Val::Variant(*i, Rc::new(self.exprs(xs, env, const_only)?)),
             EK::Some(x) => Val::Some(Box::new(self.expr(x, env, const_only)?)),
-            EK::Retype(x) => self.expr(x, env, const_only)?,
+            EK::Retype(x) | EK::Unchecked(x) => self.expr(x, env, const_only)?,
+            // only release optimisations after the last evaluation create bindings
+            EK::Bind(..) => return Err(Stop::Unknown),
             EK::If(_) | EK::Else(..) | EK::Catch(..) | EK::Try(_) => {
                 self.expr_flow(e, env)?.map_err(|_| Stop::Unknown)?
             }
@@ -1963,7 +1989,7 @@ fn stmt_calls(s: &Stmt, mut direct: impl FnMut(FuncId)) -> bool {
 
 /// Per function, the globals it may change directly or through the functions it calls.
 /// `None` when it calls unknown code (a function value) or spawns tasks.
-fn global_writes(p: &Program) -> Vec<Option<HashSet<GlobalId>>> {
+pub(crate) fn global_writes(p: &Program) -> Vec<Option<HashSet<GlobalId>>> {
     let n = p.funcs.len();
     let mut out: Vec<Option<HashSet<GlobalId>>> = vec![Some(HashSet::new()); n];
     let mut calls: Vec<Vec<FuncId>> = vec![vec![]; n];
