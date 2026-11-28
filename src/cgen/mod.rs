@@ -122,6 +122,9 @@ pub struct CGen<'p> {
     /// the managed parameters some tail call replaces, with their types' helper ids: owned by
     /// the function once `tc_own` is set
     tail_own: Vec<(LocalId, TyId)>,
+    /// release builds: the C names of the locals whose last use is in the statement being
+    /// generated, which hands their reference on instead of retaining it (see `last_uses`)
+    moving: HashSet<String>,
 }
 
 /// The source of an extern C file: its path as written for `#line`, and its text.
@@ -167,6 +170,7 @@ pub fn generate(
         unique: vec![],
         borrowed: HashSet::new(),
         tail_own: vec![],
+        moving: HashSet::new(),
     };
     let mut noreturn: HashSet<String> = (0..p.funcs.len())
         .filter(|&f| p.funcs[f].ret == NEVER)
@@ -466,6 +470,15 @@ impl<'p> CGen<'p> {
             c.moved = true;
             return v.code;
         }
+        // a local at its last use hands its reference on
+        if self.moving.remove(&v.code)
+            && let Some(c) = (self.cleanup.iter_mut().rev()).find(|c| {
+                c.var == v.code && !c.temp && !c.moved && matches!(c.kind, CleanKind::Release(_))
+            })
+        {
+            c.moved = true;
+            return v.code;
+        }
         // a string literal is static, and its reference count is never changed
         if self.release && is_static_str(&v.code) {
             return v.code;
@@ -726,13 +739,18 @@ impl<'p> CGen<'p> {
     /// statements that cannot share it again (release builds).
     fn stmts<'s>(&mut self, stmts: impl Iterator<Item = &'s Stmt>) {
         let mark = self.unique.len();
-        for s in stmts {
+        let stmts: Vec<&Stmt> = stmts.collect();
+        for (k, s) in stmts.iter().copied().enumerate() {
+            if self.release {
+                self.moving = self.last_uses(&stmts[..k], s, &stmts[k + 1..]);
+            }
             if self.release && self.unique.len() > mark {
                 let run = self.unique.split_off(mark);
                 let kept = self.keep_unique(s, run);
                 self.unique.extend(kept);
             }
             self.stmt(s);
+            self.moving.clear();
             if !self.release {
                 continue;
             }
@@ -748,6 +766,61 @@ impl<'p> CGen<'p> {
             }
         }
         self.unique.truncate(mark);
+    }
+
+    /// The C names of the locals that statement `s` uses for the last time, handing their
+    /// reference on (`let x = y`, `x = y`, `return y`, `break y`, or `y` as an item of a
+    /// literal there, pushes included) instead of retaining it and releasing it at the end
+    /// of the scope. Each is declared by one of the statements `before` it in its block, read
+    /// once by `s` and not at all `after` it. `s` cannot jump between taking the reference
+    /// and storing it, and the local is not boxed or captured.
+    fn last_uses(&self, before: &[&Stmt], s: &Stmt, after: &[&Stmt]) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let root = match &s.kind {
+            SK::Let(_, e) | SK::Assign(Place::Var(_), e) => e,
+            SK::Return(Some(e)) | SK::Break(_, Some(e)) => e,
+            _ => return out,
+        };
+        if self.tail.contains_key(&std::ptr::from_ref(s)) || flow::has_nested_blocks(s) {
+            return out;
+        }
+        let mut jumps = false;
+        flow::visit_expr(root, &mut |x| jumps |= matches!(x.kind, EK::Try(_)));
+        if jumps {
+            return out;
+        }
+        let mut cands = vec![];
+        moved_items(root, &mut cands);
+        let f = &self.p.funcs[self.func];
+        for l in cands {
+            let loc = &f.locals[l];
+            let declared = before
+                .iter()
+                .any(|b| matches!(b.kind, SK::Let(Some(VarRef::Local(x)), _) if x == l));
+            let captured = (self.p.funcs.iter())
+                .filter(|g| g.parent == Some(self.func))
+                .any(|g| g.captures.iter().any(|c| c.outer == l));
+            let v = VarRef::Local(l);
+            let used = |st: &Stmt| {
+                let w = crate::opt::util::Writes::of_stmt(st);
+                let mut n = 0;
+                flow::visit_stmt(st, &mut |x| {
+                    n += matches!(x.kind, EK::Var(y) if y == v) as usize
+                });
+                n + w.vars.contains(&v) as usize
+            };
+            if declared
+                && loc.kind == LocalKind::Normal
+                && !loc.boxed
+                && !captured
+                && self.managed(loc.ty)
+                && used(s) == 1
+                && after.iter().all(|st| used(st) == 0)
+            {
+                out.insert(self.lname(l));
+            }
+        }
+        out
     }
 
     /// Whether local `l`, declared with the value of `e` and in scope for `rest`, can borrow
@@ -3212,6 +3285,20 @@ fn pushes_onto(v: VarRef, e: &Expr) -> bool {
         return false;
     };
     matches!(l.kind, EK::Var(x) if x == v) && !items.is_empty()
+}
+
+/// The locals read at positions of `e` whose value `e` takes over: `e` itself, the items of a
+/// literal, and those of an array literal pushed onto an array (`a <> [..]`).
+fn moved_items(e: &Expr, out: &mut Vec<LocalId>) {
+    match &e.kind {
+        EK::Var(VarRef::Local(l)) => out.push(*l),
+        EK::Array(xs) | EK::Tuple(xs) | EK::Struct(xs) | EK::Variant(_, xs) => {
+            xs.iter().for_each(|x| moved_items(x, out));
+        }
+        EK::Some(x) | EK::Retype(x) => moved_items(x, out),
+        EK::Binary(BinOp::Concat, _, r) if matches!(r.kind, EK::Array(_)) => moved_items(r, out),
+        _ => {}
+    }
 }
 
 /// Whether `e` reads exactly the place `p` (which has no indexing).

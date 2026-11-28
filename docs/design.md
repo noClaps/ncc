@@ -150,6 +150,11 @@
    a shared local, nothing is called. A local that is boxed or captured takes its own
    reference, and so does a local of the outermost block of a function that makes tail
    calls, which replace the parameters it could borrow from.
+   Release builds also move a local at its last use: when `let x = y`, `x = y`, `return y`,
+   `break y`, or a literal holding `y` there (pushes included) is the last statement of `y`'s
+   block to use it, and uses it once, `y`'s reference is handed on instead of retained, and
+   it is not released at the end of its scope. So `mut int[] xs = input` with `input` unused
+   after it, then a store, writes in place instead of copying the array.
    In every mode, `x = x <> e` on a dynamic array or string, where `x` is a variable or a
    field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
    the only reference to its value, growing its buffer geometrically, so a loop of appends
