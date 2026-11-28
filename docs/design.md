@@ -47,6 +47,12 @@
      moved into a `let` of its own, provided what runs before it in the statement has no
      effect it could observe. Copies (`let x = y` where `y` cannot change while `x` is
      read) are propagated.
+   - *Scalar replacement* (`sra.rs`): a struct or tuple local that is built from a literal
+     and only used through its fields (reads `p.x`, stores `p.x = e`) becomes one local per
+     field, so inlined struct arguments are no longer built and copied. A local that is
+     read or assigned whole, captured, boxed or a parameter is left alone. It alternates
+     with simplification, whose copy propagation removes the parameter copies inlining
+     leaves, and nested literals are split in later rounds.
    - *Range analysis* (`checks.rs`): integer locals, and globals between the calls that may
      change them, are tracked as intervals, with facts `x < y` and `x < a.len`. Loop and `if`
      conditions, `assert`s and `and`/`or` operands narrow them, and loops are run to a fixed

@@ -5,6 +5,8 @@
 //!
 //! - `inline`: every call of a non-recursive function is replaced by its body;
 //! - `eval::Evaluator::refold`: folding and constant propagation again, over the inlined code;
+//! - `sra`: struct and tuple locals built from literals and used only by field become a
+//!   local per field;
 //! - `simplify`: copy propagation, and flattening the blocks inlining leaves behind;
 //! - `checks`: range analysis, dropping overflow, conversion and bounds checks that cannot fail;
 //! - `dce`: dead code elimination, so that nothing unused is bound or hoisted;
@@ -18,6 +20,7 @@ mod checks;
 mod cse;
 mod inline;
 mod simplify;
+mod sra;
 pub(crate) mod util;
 
 use crate::diag::SourceMap;
@@ -31,7 +34,16 @@ pub fn run(p: &mut Program, sm: &SourceMap) {
         }
         crate::eval::Evaluator::refold(p, sm);
     }
-    if simplify::run(p) {
+    // inlining leaves struct and tuple arguments in locals that are only read by field, once
+    // copy propagation has removed the parameter copies
+    let mut changed = false;
+    for _ in 0..4 {
+        if !(simplify::run(p) | sra::run(p)) {
+            break;
+        }
+        changed = true;
+    }
+    if changed {
         crate::eval::Evaluator::refold(p, sm);
     }
     checks::run(p);
