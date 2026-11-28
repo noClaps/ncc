@@ -134,8 +134,10 @@
    iterated there, never read whole or assigned, it is declared outside the loop, and when
    it is a global or a shared local, the loop calls nothing. Pushing an array literal onto it
    (`x = x <> [..]`, below) counts as a store.
-   Likewise, after a statement stores into an array or pushes onto it, the statements after it
-   that cannot share it again (by the same rules) store into it without checking again.
+   Maps are made unique before such a loop too, and stored into with `nc_map_slot_u`, which
+   does not check. Likewise, after a statement stores into an array or map or pushes onto it,
+   or a loop made it unique, the statements after it that cannot share it again (by the same
+   rules) store into it without checking again.
    Operands (of operators, calls, literals, and the base of an index or slice) are evaluated
    left to right. The C for a value can read its variables after later operands have run,
    so a value that a later operand may change, by assigning a variable it reads or by a call

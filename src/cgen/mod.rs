@@ -733,17 +733,18 @@ impl<'p> CGen<'p> {
                 self.unique.extend(kept);
             }
             self.stmt(s);
-            if self.release
-                && let Some(v) = stores_into(s)
-                && !self.unique.contains(&v)
-                && matches!(
-                    self.p
-                        .types
-                        .kind(self.p.types.base(self.p.var_ty(self.func, v))),
-                    TyKind::Array(_) | TyKind::Fixed(..)
-                )
-            {
-                self.unique.push(v);
+            if !self.release {
+                continue;
+            }
+            // what the statement stored into, or a loop made unique before it
+            let after = match s.kind {
+                SK::While { .. } | SK::For { .. } => self.unique_in_loop(s),
+                _ => stores_into(s).into_iter().collect(),
+            };
+            for v in after {
+                if !self.unique.contains(&v) && self.unique_fn(v).is_some() {
+                    self.unique.push(v);
+                }
             }
         }
         self.unique.truncate(mark);
@@ -815,7 +816,8 @@ impl<'p> CGen<'p> {
                     continue;
                 }
                 let a = self.var_access(v);
-                self.line(format!("nc_arr_unique(&{a});"));
+                let f = self.unique_fn(v).unwrap();
+                self.line(format!("{f}(&{a});"));
                 self.unique.push(v);
             }
         }
@@ -823,7 +825,20 @@ impl<'p> CGen<'p> {
         self.unique.truncate(unique_mark);
     }
 
-    /// The arrays a loop stores elements into whose copy-on-write check can be made once,
+    /// The runtime function making variable `v`'s array or map unique (copy-on-write).
+    fn unique_fn(&self, v: VarRef) -> Option<&'static str> {
+        match self
+            .p
+            .types
+            .kind(self.p.types.base(self.p.var_ty(self.func, v)))
+        {
+            TyKind::Array(_) | TyKind::Fixed(..) => Some("nc_arr_unique"),
+            TyKind::Map(..) => Some("nc_map_unique"),
+            _ => None,
+        }
+    }
+
+    /// The arrays and maps a loop stores elements into whose copy-on-write check can be made once,
     /// before the loop: a copy that is never written is not observable, and nothing in the
     /// loop can share the array again. It is only indexed, sliced, measured and iterated
     /// there, never read whole or assigned, it is declared outside the loop, and when it is a
@@ -857,15 +872,7 @@ impl<'p> CGen<'p> {
             SK::Destructure(ts, _) => bad.extend(ts.iter().filter_map(|t| t.0)),
             _ => {}
         });
-        vs.retain(|v| {
-            !bad.contains(v)
-                && matches!(
-                    self.p
-                        .types
-                        .kind(self.p.types.base(self.p.var_ty(self.func, *v))),
-                    TyKind::Array(_) | TyKind::Fixed(..)
-                )
-        });
+        vs.retain(|v| !bad.contains(v) && self.unique_fn(*v).is_some());
         if vs.is_empty() {
             return vs;
         }
@@ -1397,7 +1404,12 @@ impl<'p> CGen<'p> {
                     let kv = self.expr(idx);
                     let c = self.tg.ct(k);
                     let kn = self.decl(&c, "k", &kv.code);
-                    format!("(({ec} *)nc_map_slot({bpv}, &{kn}))")
+                    // unless the map was made unique before the loop
+                    if matches!(**b, Place::Var(v) if self.unique.contains(&v)) {
+                        format!("(({ec} *)nc_map_slot_u({arr}, &{kn}))")
+                    } else {
+                        format!("(({ec} *)nc_map_slot({bpv}, &{kn}))")
+                    }
                 } else if self.release {
                     let i = self.dollar_index(format!("{arr}->len"), idx);
                     let loc = self.loc(idx.span);

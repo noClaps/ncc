@@ -794,10 +794,8 @@ static void nc_map_unique(nc_map **mp) {
   nc_map_release(m);
   *mp = n;
 }
-/* slot for key `k` (borrowed), inserting a zeroed value if missing; makes the map unique */
-static void *nc_map_slot(nc_map **mp, const void *k) {
-  nc_map_unique(mp);
-  nc_map *m = *mp;
+/* slot for key `k` (borrowed) in the unique map `m`, inserting a zeroed value if missing */
+static void *nc_map_slot_u(nc_map *m, const void *k) {
   int64_t i = nc_map_find(m, k);
   if (i >= 0) return nc_map_val(m, i);
   if ((m->len + 1) * 4 > m->cap * 3) {
@@ -811,6 +809,11 @@ static void *nc_map_slot(nc_map **mp, const void *k) {
   memset(nc_map_val(m, j), 0, m->vti->size);
   m->len++;
   return nc_map_val(m, j);
+}
+/* `nc_map_slot_u`, making the map unique first */
+static void *nc_map_slot(nc_map **mp, const void *k) {
+  nc_map_unique(mp);
+  return nc_map_slot_u(*mp, k);
 }
 /* set takes ownership of the value; the key is borrowed */
 static void nc_map_set(nc_map **mp, const void *k, const void *v) {

@@ -268,3 +268,17 @@ fn walk(int n) int {
 mut Pt q = Pt{.x = one, .y = one * 2}
 q = Pt{.x = q.y, .y = q.x}
 @println(q.x, " ", q.y)
+
+// ---- maps made unique once
+
+fn counts(str[] ws) ([str]int, [str]int) {
+  mut [str]int m = ["x": 0]
+  [str]int before = m
+  for i in ws {
+    m[ws[i]] = @as(int, i)
+  }
+  m["x"] = 9
+  return (before, m)
+}
+[str]int before, [str]int after = counts(["a", "b", "a"])
+@println(before.len, " ", before["x"], " ", after.len, " ", after["a"], " ", after["x"])
