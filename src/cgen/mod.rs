@@ -617,9 +617,7 @@ impl<'p> CGen<'p> {
         if looped {
             self.line("for (;;) {");
         }
-        for s in stmts {
-            self.stmt(s);
-        }
+        self.stmts(stmts.into_iter());
         self.end_scope(h);
         // implicit return (falling off the end of C `main` returns 0)
         match self.p.types.kind(ret) {
@@ -712,9 +710,34 @@ impl<'p> CGen<'p> {
                 }
             }
         }
-        for s in &b.stmts {
+        self.stmts(b.stmts.iter());
+    }
+
+    /// Statements in sequence. An array stays unique after a store into it, through the
+    /// statements that cannot share it again (release builds).
+    fn stmts<'s>(&mut self, stmts: impl Iterator<Item = &'s Stmt>) {
+        let mark = self.unique.len();
+        for s in stmts {
+            if self.release && self.unique.len() > mark {
+                let run = self.unique.split_off(mark);
+                let kept = self.keep_unique(s, run);
+                self.unique.extend(kept);
+            }
             self.stmt(s);
+            if self.release
+                && let Some(v) = stores_into(s)
+                && !self.unique.contains(&v)
+                && matches!(
+                    self.p
+                        .types
+                        .kind(self.p.types.base(self.p.var_ty(self.func, v))),
+                    TyKind::Array(_) | TyKind::Fixed(..)
+                )
+            {
+                self.unique.push(v);
+            }
         }
+        self.unique.truncate(mark);
     }
 
     /// Whether local `l`, declared with the value of `e` and in scope for `rest`, can borrow
@@ -799,23 +822,25 @@ impl<'p> CGen<'p> {
     /// acquire load, which on every iteration keeps the CPU from overlapping iterations.
     fn unique_in_loop(&self, s: &Stmt) -> Vec<VarRef> {
         let mut stores = Vec::new();
+        flow::visit_stmts(s, &mut |s| {
+            if let Some(v) = stores_into(s)
+                && !stores.contains(&v)
+            {
+                stores.push(v);
+            }
+        });
+        self.keep_unique(s, stores)
+    }
+
+    /// The arrays among `vs` that `s` cannot share: it only indexes, slices, measures and
+    /// iterates them, stores elements into them or pushes onto them, and when one is a global
+    /// or a shared local, it calls nothing. One that is unique before `s` still is after it.
+    fn keep_unique(&self, s: &Stmt, mut vs: Vec<VarRef>) -> Vec<VarRef> {
         let mut bad = HashSet::new();
-        // `v = v <> [..]` appends to `v` in place (see `append_in_place`), reading it only
-        // to push onto it
         let mut appends: HashMap<VarRef, usize> = HashMap::new();
         flow::visit_stmts(s, &mut |s| match &s.kind {
             SK::Assign(Place::Var(v), e) if pushes_onto(*v, e) => {
-                if !stores.contains(v) {
-                    stores.push(*v);
-                }
                 *appends.entry(*v).or_default() += 1;
-            }
-            SK::Assign(Place::Index(b, _, _), _) => {
-                if let Place::Var(v) = **b
-                    && !stores.contains(&v)
-                {
-                    stores.push(v);
-                }
             }
             SK::Assign(Place::Var(v), _) | SK::Let(Some(v), _) => {
                 bad.insert(*v);
@@ -823,7 +848,7 @@ impl<'p> CGen<'p> {
             SK::Destructure(ts, _) => bad.extend(ts.iter().filter_map(|t| t.0)),
             _ => {}
         });
-        stores.retain(|v| {
+        vs.retain(|v| {
             !bad.contains(v)
                 && matches!(
                     self.p
@@ -832,8 +857,8 @@ impl<'p> CGen<'p> {
                     TyKind::Array(_) | TyKind::Fixed(..)
                 )
         });
-        if stores.is_empty() {
-            return stores;
+        if vs.is_empty() {
+            return vs;
         }
         let calls = crate::opt::util::Writes::of_stmt(s).calls;
         // reads that cannot share the array
@@ -854,7 +879,7 @@ impl<'p> CGen<'p> {
                 reads.entry(v).or_default().1 += 1;
             }
         });
-        stores.retain(|v| {
+        vs.retain(|v| {
             let (all, ok) = reads.get(v).copied().unwrap_or_default();
             let ok = ok + appends.get(v).copied().unwrap_or(0);
             let shared = match v {
@@ -863,7 +888,7 @@ impl<'p> CGen<'p> {
             };
             all == ok && !(shared && calls)
         });
-        stores
+        vs
     }
 
     fn stmt_kind(&mut self, s: &Stmt, h: usize) {
@@ -3141,6 +3166,19 @@ fn is_static_str(code: &str) -> bool {
     code.strip_prefix("(&ls")
         .and_then(|c| c.strip_suffix(')'))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The variable `s` stores an element into (`v[i] = e`) or pushes onto (`v = v <> [..]`, see
+/// `append_in_place`, which reads `v` only to push onto it).
+fn stores_into(s: &Stmt) -> Option<VarRef> {
+    match &s.kind {
+        SK::Assign(Place::Var(v), e) if pushes_onto(*v, e) => Some(*v),
+        SK::Assign(Place::Index(b, _, _), _) => match **b {
+            Place::Var(v) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether `e`, assigned to `v`, is `v <> [..]` with a non-empty literal that does not read
