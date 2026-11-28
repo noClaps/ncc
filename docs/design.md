@@ -159,7 +159,10 @@
    field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
    the only reference to its value, growing its buffer geometrically, so a loop of appends
    takes linear time; a shared value is copied as before. An array literal on the right is
-   written straight into the reserved room, element by element, without being built. This is done only when `e`
+   written straight into the reserved room, element by element, without being built.
+   Interpolated text is written into a string builder and appended from there
+   (`nc_str_sb_into`), without becoming a string of its own, unless building it reads `x`.
+   This is done only when `e`
    cannot change `x`: it does not assign `x`, and when `x` is a global or a shared local, it
    calls nothing. Strings record the capacity of their inline buffer (`cap`, 0 for static
    strings) for this. String literals are static, with a reference count that is never

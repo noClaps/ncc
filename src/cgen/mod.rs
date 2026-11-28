@@ -1381,6 +1381,18 @@ impl<'p> CGen<'p> {
             }
             return true;
         }
+        // interpolated text is built and appended without becoming a string of its own,
+        // unless building it reads the string
+        let mut read = HashSet::new();
+        crate::opt::util::reads(r, &mut read);
+        if let EK::Format(parts) = &r.kind
+            && is_str
+            && !read.contains(&root)
+        {
+            let sb = self.new_sb(parts);
+            self.line(format!("nc_str_sb_into(&{lv}, &{sb});"));
+            return true;
+        }
         let y = self.expr(r);
         let f = if is_str {
             "nc_str_cat_into"

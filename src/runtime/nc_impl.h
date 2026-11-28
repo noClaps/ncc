@@ -345,30 +345,47 @@ static nc_str *nc_str_cat(nc_str *a, nc_str *b) {
   return s;
 }
 
-/* `*sp = *sp <> b`, appending in place when `*sp` is uniquely owned, with the buffer grown
-   geometrically so that repeated appends take linear time */
-static void nc_str_cat_into(nc_str **sp, nc_str *b) {
+/* append the `n` bytes at `p`, `clen` scalar values, to `*sp`: in place when `*sp` is
+   uniquely owned, with the buffer grown geometrically so that repeated appends take linear
+   time; `p` must not point into `*sp` */
+static void nc_str_put_into(nc_str **sp, const char *p, int64_t n, int64_t clen) {
   nc_str *a = *sp;
-  if (b->blen == 0) return;
-  if (a == b || !nc_unique(&a->rc)) {
-    *sp = nc_str_cat(a, b);
+  if (n == 0) return;
+  int64_t len = a->blen + n;
+  if (!nc_unique(&a->rc)) {
+    nc_str *s = nc_alloc(sizeof(nc_str) + (size_t)len + 1);
+    char *d = (char *)(s + 1);
+    memcpy(d, a->data, (size_t)a->blen);
+    atomic_init(&s->rc, 1);
+    s->blen = a->blen;
+    s->clen = a->clen;
+    s->data = d;
+    s->cap = len;
     nc_str_release(a);
-    return;
-  }
-  int64_t n = a->blen + b->blen;
-  if (n > a->cap) {
+    *sp = a = s;
+  } else if (len > a->cap) {
     int64_t cap = a->cap * 2;
-    if (cap < n) cap = n;
+    if (cap < len) cap = len;
     a = nc_check_alloc(realloc(a, sizeof(nc_str) + (size_t)cap + 1));
     a->data = (char *)(a + 1);
     a->cap = cap;
     *sp = a;
   }
   char *d = (char *)(a + 1);
-  memcpy(d + a->blen, b->data, (size_t)b->blen);
-  d[n] = 0;
-  a->blen = n;
-  a->clen += b->clen;
+  memcpy(d + a->blen, p, (size_t)n);
+  d[len] = 0;
+  a->blen = len;
+  a->clen += clen;
+}
+
+/* `*sp = *sp <> b` (see `nc_str_put_into`) */
+static void nc_str_cat_into(nc_str **sp, nc_str *b) {
+  if (*sp == b) {
+    *sp = nc_str_cat(b, b);
+    nc_str_release(b);
+    return;
+  }
+  nc_str_put_into(sp, b->data, b->blen, b->clen);
 }
 
 static bool nc_str_eq(const nc_str *a, const nc_str *b) {
@@ -530,6 +547,13 @@ static nc_str *nc_sb_finish(nc_sb *sb) {
   nc_str *s = nc_str_new(sb->buf, sb->len);
   nc_sb_free(sb);
   return s;
+}
+/* `*sp = *sp <> s`, `s` the text in `sb`, which is freed */
+static void nc_str_sb_into(nc_str **sp, nc_sb *sb) {
+  int64_t clen = 0;
+  for (int64_t i = 0; i < sb->len; i++) clen += ((unsigned char)sb->buf[i] & 0xC0) != 0x80;
+  nc_str_put_into(sp, sb->buf, sb->len, clen);
+  nc_sb_free(sb);
 }
 
 /* Write a finished line in one call: stdio locks the stream, so concurrent prints don't mix. */
