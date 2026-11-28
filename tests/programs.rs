@@ -157,8 +157,8 @@ fn partial_folds() {
         "\"x3y\", 3)",
         "\"z 4!\", 4)",
         // trailing literals of a `<>` chain are joined
-        "\"abc\"}",
-        "\"qr\"}",
+        "\"abc\", 0}",
+        "\"qr\", 0}",
         "(int64_t[]){1, 2}",
         // `.len` and indexing of array literals
         "puts(\"3 2\")",

@@ -18,7 +18,7 @@ mod checks;
 mod cse;
 mod inline;
 mod simplify;
-mod util;
+pub(crate) mod util;
 
 use crate::diag::SourceMap;
 use crate::tir::Program;

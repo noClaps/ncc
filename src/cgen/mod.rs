@@ -1034,6 +1034,9 @@ impl<'p> CGen<'p> {
             self.expr(e);
             return;
         }
+        if self.append_in_place(place, ty, e) {
+            return;
+        }
         let val = self.expr(e);
         let o = self.own(val, ty);
         let c = self.ct(ty);
@@ -1053,6 +1056,55 @@ impl<'p> CGen<'p> {
         } else {
             self.line(format!("*{p} = {nv};"));
         }
+    }
+
+    /// `x = x <> e` on a dynamic array or string, where `x` is a place without indexing: the
+    /// value of `e` is appended to `x` in place when `x` is the only reference to it, instead of
+    /// copying both into a new one, so that a loop of appends takes linear time. An array
+    /// literal `[a, b]` is pushed element by element, without building it. The result is the
+    /// same as the copy's provided `e` cannot change `x`, which is read before `e` runs.
+    fn append_in_place(&mut self, place: &Place, ty: TyId, e: &Expr) -> bool {
+        let EK::Binary(BinOp::Concat, l, r) = &e.kind else {
+            return false;
+        };
+        let is_str = match self.p.types.kind(self.p.types.base(ty)) {
+            TyKind::Str => true,
+            TyKind::Array(_) => false,
+            _ => return false,
+        };
+        if l.ty != ty || r.ty == NEVER || !same_place(place, l) {
+            return false;
+        }
+        let Some(root) = flow::place_root(place) else {
+            return false;
+        };
+        let w = crate::opt::util::Writes::of_expr(r);
+        let shared = match root {
+            VarRef::Local(v) => !self.p.funcs[self.func].locals[v].unshared(),
+            VarRef::Global(_) => true,
+        };
+        if w.vars.contains(&root) || w.calls && shared {
+            return false;
+        }
+        let Some(lv) = self.place_lvalue(place) else {
+            return false;
+        };
+        if let EK::Array(items) = &r.kind
+            && !items.is_empty()
+        {
+            let vals = self.owned_all(items);
+            let ec = self.ct(elem_of(&self.p.types, ty).unwrap());
+            self.line(format!("nc_arr_unique(&{lv});"));
+            self.line(format!("nc_arr_reserve({lv}, {});", vals.len()));
+            for v in vals {
+                self.line(format!("nc_arr_push(&{lv}, &({ec}){{{v}}});"));
+            }
+            return true;
+        }
+        let y = self.expr(r);
+        let f = if is_str { "nc_str_cat_into" } else { "nc_arr_cat_into" };
+        self.line(format!("{f}(&{lv}, {});", y.code));
+        true
     }
 
     /// `lv = v;`, releasing the old value when `ty` is managed; `pre` declares what `lv` uses.
@@ -1213,7 +1265,7 @@ impl<'p> CGen<'p> {
         let clen = s.chars().count();
         wl!(
             self.str_defs,
-            "static nc_str {n} = {{-1, {}, {clen}, \"{}\"}};",
+            "static nc_str {n} = {{-1, {}, {clen}, \"{}\", 0}};",
             s.len(),
             c_escape_bytes(s.as_bytes())
         );
@@ -2710,5 +2762,16 @@ fn c_params(ps: Vec<String>) -> String {
         "void".into()
     } else {
         ps.join(", ")
+    }
+}
+
+/// Whether `e` reads exactly the place `p` (which has no indexing).
+fn same_place(p: &Place, e: &Expr) -> bool {
+    match (p, &e.kind) {
+        (Place::Var(v), EK::Var(w)) => v == w,
+        (Place::Field(b, i), EK::Field(x, j)) | (Place::TupleIndex(b, i), EK::TupleIndex(x, j)) => {
+            i == j && same_place(b, x)
+        }
+        _ => false,
     }
 }

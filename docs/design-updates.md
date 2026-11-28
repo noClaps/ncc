@@ -565,7 +565,7 @@ NC types map to C types as follows:
 | `uint`        | `uint64_t`                                                                          |
 | `float`       | `double`                                                                            |
 | `char`        | `uint32_t` (a Unicode scalar value)                                                 |
-| `str`         | `nc_str *`: UTF-8 bytes at `data` (NUL-terminated), `blen` bytes, `clen` characters |
+| `str`         | `nc_str *`: UTF-8 bytes at `data` (NUL-terminated), `blen` bytes, `clen` characters, `cap` bytes of buffer |
 | `T[]`, `T[N]` | `nc_arr *`: `len` values of `T` at `data`                                           |
 | `[K]V`        | `nc_map *`                                                                          |
 | `T?`          | `nc_opt_T`: `has` and `val`                                                         |

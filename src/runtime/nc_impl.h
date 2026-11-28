@@ -299,7 +299,7 @@ static int64_t nc_utf8_count(const char *s, int64_t blen) {
 
 /* ------------------------------------------------------------------ strings */
 
-static nc_str nc_empty_str = {-1, 0, 0, ""};
+static nc_str nc_empty_str = {-1, 0, 0, "", 0};
 
 nc_str *nc_str_new(const char *bytes, int64_t blen) {
   if (blen == 0) return &nc_empty_str;
@@ -311,6 +311,7 @@ nc_str *nc_str_new(const char *bytes, int64_t blen) {
   s->blen = blen;
   s->clen = nc_utf8_count(d, blen);
   s->data = d;
+  s->cap = blen;
   return s;
 }
 
@@ -340,7 +341,34 @@ static nc_str *nc_str_cat(nc_str *a, nc_str *b) {
   s->blen = n;
   s->clen = a->clen + b->clen;
   s->data = d;
+  s->cap = n;
   return s;
+}
+
+/* `*sp = *sp <> b`, appending in place when `*sp` is uniquely owned, with the buffer grown
+   geometrically so that repeated appends take linear time */
+static void nc_str_cat_into(nc_str **sp, nc_str *b) {
+  nc_str *a = *sp;
+  if (b->blen == 0) return;
+  if (a == b || !nc_unique(&a->rc)) {
+    *sp = nc_str_cat(a, b);
+    nc_str_release(a);
+    return;
+  }
+  int64_t n = a->blen + b->blen;
+  if (n > a->cap) {
+    int64_t cap = a->cap * 2;
+    if (cap < n) cap = n;
+    a = nc_check_alloc(realloc(a, sizeof(nc_str) + (size_t)cap + 1));
+    a->data = (char *)(a + 1);
+    a->cap = cap;
+    *sp = a;
+  }
+  char *d = (char *)(a + 1);
+  memcpy(d + a->blen, b->data, (size_t)b->blen);
+  d[n] = 0;
+  a->blen = n;
+  a->clen += b->clen;
 }
 
 static bool nc_str_eq(const nc_str *a, const nc_str *b) {
@@ -429,7 +457,7 @@ static bool nc_str_has_str(const nc_str *s, const nc_str *sub) {
 static bool nc_str_has_char(const nc_str *s, uint32_t c) {
   char enc[4];
   int n = nc_utf8_encode(c, enc);
-  nc_str tmp = {-1, n, 1, enc};
+  nc_str tmp = {-1, n, 1, enc, 0};
   return nc_str_has_str(s, &tmp);
 }
 
@@ -609,6 +637,26 @@ static nc_arr *nc_arr_cat(const nc_arr *a, const nc_arr *b) {
   nc_arr_append(r, a->data, a->len);
   nc_arr_append(r, b->data, b->len);
   return r;
+}
+/* room for `n` more elements in `a`, which must be unique; the capacity at least doubles */
+static void nc_arr_reserve(nc_arr *a, int64_t n) {
+  if (a->len + n <= a->cap) return;
+  int64_t cap = a->cap ? a->cap * 2 : 4;
+  if (cap < a->len + n) cap = a->len + n;
+  a->data = nc_check_alloc(realloc(a->data, (size_t)cap * a->ti->size));
+  a->cap = cap;
+}
+/* `*ap = *ap <> b`, appending in place when `*ap` is uniquely owned */
+static void nc_arr_cat_into(nc_arr **ap, const nc_arr *b) {
+  nc_arr *a = *ap;
+  if (b->len == 0) return;
+  if (a == b || !nc_unique(&a->rc)) {
+    *ap = nc_arr_cat(a, b);
+    nc_arr_release(a);
+    return;
+  }
+  nc_arr_reserve(a, b->len);
+  nc_arr_append(a, b->data, b->len);
 }
 static bool nc_arr_eq(const nc_arr *a, const nc_arr *b) {
   if (a == b) return true;

@@ -93,6 +93,14 @@
    a slice, goes to its unchecked `_u` forms (`nc_str_at_u`); indexing an ASCII string reads
    its byte directly. Debug builds keep the helper calls (`nc_add_i64`, `nc_arr_at`), which
    read more easily.
+   In every mode, `x = x <> e` on a dynamic array or string, where `x` is a variable or a
+   field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
+   the only reference to its value, growing its buffer geometrically, so a loop of appends
+   takes linear time; a shared value is copied as before. An array literal on the right is
+   pushed element by element (`nc_arr_push`) without being built. This is done only when `e`
+   cannot change `x`: it does not assign `x`, and when `x` is a global or a shared local, it
+   calls nothing. Strings record the capacity of their inline buffer (`cap`, 0 for static
+   strings) for this.
    Release builds also shrink the binary without slowing it down. They compile with
    `-ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables`.
    They link executables with the target's dead-stripping and symbol-stripping flags: on macOS,

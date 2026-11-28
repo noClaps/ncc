@@ -39,6 +39,7 @@ typedef struct nc_str {
   int64_t blen; /* bytes */
   int64_t clen; /* unicode scalar values */
   const char *data;
+  int64_t cap; /* bytes the inline buffer after the header holds (0 for static strings) */
 } nc_str;
 
 /* Dynamic (and fixed-size) arrays. */
