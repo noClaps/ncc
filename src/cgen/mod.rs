@@ -884,7 +884,9 @@ impl<'p> CGen<'p> {
                         self.line(format!("*({ic} *){m}->val = {o};"));
                         self.declare(var, m);
                     } else if !val.owned && self.borrowed.contains(&std::ptr::from_ref(s)) {
-                        let VarRef::Local(l) = var else { unreachable!() };
+                        let VarRef::Local(l) = var else {
+                            unreachable!()
+                        };
                         let n = self.lname(l);
                         let c = self.ct(e.ty);
                         self.line(format!("{c} {n} = {};", val.code));
@@ -1897,7 +1899,9 @@ impl<'p> CGen<'p> {
                 TyKind::Int | TyKind::UInt | TyKind::Byte | TyKind::Bool | TyKind::Str
             )
         };
-        if !pieces.iter().all(|p| matches!(p, Piece::Text(_)) || matches!(p, Piece::Value(e) if simple(e.ty)))
+        if !pieces
+            .iter()
+            .all(|p| matches!(p, Piece::Text(_)) || matches!(p, Piece::Value(e) if simple(e.ty)))
         {
             return false;
         }
