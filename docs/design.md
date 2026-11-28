@@ -20,6 +20,9 @@
    rejects expressions that always panic, such as a call with constant arguments that
    overflows. In release mode it folds constant expressions and pure calls with constant
    arguments into literals, so `@println(fibonacci(10))` becomes `@println(55)`.
+   An immutable global whose constant value would be built where its literal is written (an
+   array, map or enum value) keeps its variable, except in an expression that folds: indexing
+   it in a loop reads the array built once, instead of building it on every iteration.
 
    Release mode then propagates values through every function body, top-level code
    included. It walks the statements in order and tracks the values of variables known at

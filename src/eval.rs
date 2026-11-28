@@ -346,7 +346,12 @@ impl<'p> Evaluator<'p> {
                 VarRef::Local(l) => consts.get(l),
                 VarRef::Global(g) => self.gconst.get(g),
             };
-            if let Some(x) = known.and_then(|v| val_expr(v, e.ty, e.span, &self.p.types)) {
+            // an array, map or variant is built wherever its literal is written, so it is only
+            // substituted into an expression that then folds (see `const_tree`)
+            if let Some(x) = known
+                .filter(|v| cheap(v))
+                .and_then(|v| val_expr(v, e.ty, e.span, &self.p.types))
+            {
                 *e = x;
             }
             return Ok(());
@@ -381,8 +386,10 @@ impl<'p> Evaluator<'p> {
             | EK::Index(..)
             | EK::Slice(..)
             | EK::Field(..)
-            | EK::TupleIndex(..) => all_children_lit(e),
-            EK::Call(Callee::Direct(f), args) => self.pure[*f] && args.iter().all(is_lit_tree),
+            | EK::TupleIndex(..) => self.all_children_const(e),
+            EK::Call(Callee::Direct(f), args) => {
+                self.pure[*f] && args.iter().all(|a| self.const_tree(a))
+            }
             _ => false,
         };
         if foldable
@@ -451,6 +458,20 @@ impl<'p> Evaluator<'p> {
             }
             _ => None,
         }
+    }
+
+    /// Whether `e` is a tree of literals or a global with a known constant value, which
+    /// `try_const` reads without its literal being substituted.
+    fn const_tree(&self, e: &Expr) -> bool {
+        is_lit_tree(e)
+            || matches!(e.kind, EK::Var(VarRef::Global(g)) if self.gconst.contains_key(&g))
+    }
+
+    /// Whether the operands of an operator expression are all constant (or `$`).
+    fn all_children_const(&self, e: &Expr) -> bool {
+        let mut ok = true;
+        e.for_each_child(&mut |c| ok &= self.const_tree(c) || matches!(c.kind, EK::Dollar));
+        ok
     }
 
     /// When an `if` is decided at compile time, keep only the arm that runs.
@@ -1054,7 +1075,7 @@ impl<'p> Evaluator<'p> {
                 binop(*op, x, y, span)?
             }
             EK::Call(c, args) => {
-                if const_only && !args.iter().all(is_lit_tree) {
+                if const_only && !args.iter().all(|a| self.const_tree(a)) {
                     return Err(Stop::Unknown);
                 }
                 let vs = self.exprs(args, env, const_only)?;
@@ -1614,13 +1635,6 @@ fn array_lit(e: &Expr) -> Option<&[Expr]> {
 /// The length of an array literal.
 fn array_lit_len(e: &Expr) -> Option<u64> {
     array_lit(e).map(|xs| xs.len() as u64)
-}
-
-/// Whether the operands of an operator expression are all literals (or `$`).
-fn all_children_lit(e: &Expr) -> bool {
-    let mut ok = true;
-    e.for_each_child(&mut |c| ok &= is_lit_tree(c) || matches!(c.kind, EK::Dollar));
-    ok
 }
 
 fn contains_control(e: &Expr) -> bool {
