@@ -282,3 +282,24 @@ fn counts(str[] ws) ([str]int, [str]int) {
 }
 [str]int before, [str]int after = counts(["a", "b", "a"])
 @println(before.len, " ", before["x"], " ", after.len, " ", after["a"], " ", after["x"])
+
+// ---- the element a loop iterates
+
+// the body changes the table or the row index, so it reads them as they are then
+fn bump_all(int[][] input) int {
+  mut int[][] g = input
+  mut int s = 0
+  for r in g {
+    for c in g[r] {
+      g[r][c] = g[r][c] + 1
+      s = s + g[r][c]
+    }
+  }
+  mut uint k = 0
+  for c in g[k] {
+    s = s + g[k][c]
+    k = 1
+  }
+  return s
+}
+@println(bump_all([[one, 2], [3, 4, 5]]))

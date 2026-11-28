@@ -62,6 +62,10 @@
      a temporary for a field that a later one reads or may jump away from. It alternates
      with simplification, whose copy propagation removes the parameter copies inlining
      leaves, and nested literals are split in later rounds.
+   - *Iterated elements* (`forbind.rs`): `for c in g[r]` whose body reads `g[r]` again, and
+     cannot change `g` or `r` (nor call anything, when one is a global or a shared local),
+     binds `g[r]` to a local before the loop and reads that instead. Range analysis then
+     knows `c` is below its length, and the C backend borrows the element.
    - *Range analysis* (`checks.rs`): integer locals, and globals between the calls that may
      change them, are tracked as intervals, with facts `x < y` and `x < a.len`. Loop and `if`
      conditions, `assert`s and `and`/`or` operands narrow them, and loops are run to a fixed

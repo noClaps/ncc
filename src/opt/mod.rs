@@ -9,6 +9,8 @@
 //! - `sra`: struct and tuple locals built from literals and used only by field become a
 //!   local per field;
 //! - `simplify`: copy propagation, and flattening the blocks inlining leaves behind;
+//! - `forbind`: the element a `for` loop iterates (`for c in g[r]`) is bound to a local
+//!   that its body reads instead;
 //! - `checks`: range analysis, dropping overflow, conversion and bounds checks that cannot fail;
 //! - `dce`: dead code elimination, so that nothing unused is bound or hoisted;
 //! - `cse`: common subexpression elimination and loop-invariant code motion, then `simplify`
@@ -20,6 +22,7 @@
 mod checks;
 mod cse;
 mod demote;
+mod forbind;
 mod inline;
 mod simplify;
 mod sra;
@@ -49,6 +52,8 @@ pub fn run(p: &mut Program, sm: &SourceMap) {
     if changed {
         crate::eval::Evaluator::refold(p, sm);
     }
+    // an element a loop iterates, read again in its body, is read once
+    forbind::run(p);
     checks::run(p);
     // what is left to bind and hoist, after removing what is never used
     crate::dce::run(p);
