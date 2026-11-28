@@ -247,9 +247,22 @@ pub(crate) fn pure(p: &Program, e: &Expr) -> bool {
         }
         EK::Else(a, Fallback::Expr(b)) => pure(p, a) && pure(p, b),
         // calls may print, loop forever or panic; casts, indexing and slicing may panic
+        // conversions that keep every value in range
+        EK::Cast(a) => {
+            let (from, to) = (
+                p.types.kind(p.types.base(a.ty)),
+                p.types.kind(p.types.base(e.ty)),
+            );
+            let ok = matches!(
+                (from, to),
+                (TyKind::Bool | TyKind::Byte, TyKind::Int | TyKind::UInt)
+                    | (TyKind::Byte, TyKind::Char)
+                    | (TyKind::Int | TyKind::UInt, TyKind::Float)
+            ) || p.types.base(a.ty) == p.types.base(e.ty);
+            ok && pure(p, a)
+        }
         EK::Call(..)
         | EK::Print(..)
-        | EK::Cast(_)
         | EK::Index(..)
         | EK::Slice(..)
         | EK::Else(_, Fallback::Block(..))

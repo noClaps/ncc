@@ -92,7 +92,8 @@
      proven only where they are, so moved code counts them as checked.
 7. **Dead code elimination** (`src/dce.rs`, release mode only): removes stores to variables
    that kept code never reads, and discarded expressions, when they have no effect. Effect-free
-   code cannot print, call functions, loop, panic or jump; allocation counts as effect-free,
+   code cannot print, call functions, loop, panic or jump (a conversion counts when it keeps
+   every value in range, such as `int` to `float`); allocation counts as effect-free,
    because running out of memory is not observable behaviour. A program with no I/O, such as
    `mut int[] a = [1, 2, 3]` then `a = a <> [4]`, compiles to an empty `main`.
    Within a block, an effect-free assignment is also removed when a later assignment
