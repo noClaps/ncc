@@ -1338,19 +1338,34 @@ impl<'p> CGen<'p> {
                 let t = self.place_ty(b);
                 let et = self.place_ty(p);
                 let ec = self.ct(et);
-                let bp = self.place_ptr(b);
-                let bpv = self.fresh("pp");
-                let bc = self.tg.ct(t);
-                self.line(format!("{bc} *{bpv} = {bp};"));
+                // the container's address, and the container: a variable that is a plain C
+                // variable is used as it is, anything else through a pointer
+                let (bpv, arr) = match **b {
+                    Place::Var(v)
+                        if self.release
+                            && let a = self.var_access(v)
+                            && a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') =>
+                    {
+                        (format!("&{a}"), a)
+                    }
+                    _ => {
+                        let bp = self.place_ptr(b);
+                        let bpv = self.fresh("pp");
+                        let bc = self.tg.ct(t);
+                        self.line(format!("{bc} *{bpv} = {bp};"));
+                        let arr = format!("(*{bpv})");
+                        (bpv, arr)
+                    }
+                };
                 if let TyKind::Map(k, _) = *self.p.types.kind(t) {
                     let kv = self.expr(idx);
                     let c = self.tg.ct(k);
                     let kn = self.decl(&c, "k", &kv.code);
                     format!("(({ec} *)nc_map_slot({bpv}, &{kn}))")
                 } else if self.release {
-                    let i = self.dollar_index(format!("(*{bpv})->len"), idx);
+                    let i = self.dollar_index(format!("{arr}->len"), idx);
                     let loc = self.loc(idx.span);
-                    let len = format!("(*{bpv})->len");
+                    let len = format!("{arr}->len");
                     let i = if *in_bounds {
                         i
                     } else {
@@ -1361,7 +1376,7 @@ impl<'p> CGen<'p> {
                     if !matches!(**b, Place::Var(v) if self.unique.contains(&v)) {
                         self.line(format!("nc_arr_unique({bpv});"));
                     }
-                    format!("((({ec} *)(*{bpv})->data) + {i})")
+                    format!("((({ec} *){arr}->data) + {i})")
                 } else {
                     let i = self.dollar_index(format!("(*{bpv})->len"), idx);
                     let loc = self.loc(idx.span);
