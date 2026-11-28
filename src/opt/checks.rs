@@ -277,6 +277,11 @@ impl Checks<'_> {
             return;
         }
         let span = i.span;
+        if let EK::Lit(Lit::Int(n)) = i.kind {
+            *i = Expr::new(EK::Lit(Lit::UInt(n as u64)), UINT, span);
+            self.changed = true;
+            return;
+        }
         let inner = std::mem::replace(i, Expr::new(EK::None, INT, span));
         let cast = Expr::new(EK::Cast(Box::new(inner)), UINT, span);
         *i = Expr::new(EK::Unchecked(Box::new(cast)), UINT, span);
