@@ -113,6 +113,9 @@ pub struct CGen<'p> {
     embeds: usize,
     /// the current function's self calls in tail position, which jump back to its top
     tail: TailMap<'p>,
+    /// Arrays made unique before the loops being generated, which nothing in those loops can
+    /// make shared again: their element stores need no copy-on-write check
+    unique: Vec<VarRef>,
     /// the managed parameters some tail call replaces, with their types' helper ids: owned by
     /// the function once `tc_own` is set
     tail_own: Vec<(LocalId, TyId)>,
@@ -158,6 +161,7 @@ pub fn generate(
         uses_args: false,
         embeds: 0,
         tail: HashMap::new(),
+        unique: vec![],
         tail_own: vec![],
     };
     let mut noreturn: HashSet<String> = (0..p.funcs.len())
@@ -712,6 +716,87 @@ impl<'p> CGen<'p> {
             self.cleanup.truncate(h);
             return;
         }
+        let unique_mark = self.unique.len();
+        if self.release && matches!(s.kind, SK::While { .. } | SK::For { .. }) {
+            for v in self.unique_in_loop(s) {
+                if self.unique.contains(&v) {
+                    continue;
+                }
+                let a = self.var_access(v);
+                self.line(format!("nc_arr_unique(&{a});"));
+                self.unique.push(v);
+            }
+        }
+        self.stmt_kind(s, h);
+        self.unique.truncate(unique_mark);
+    }
+
+    /// The arrays a loop stores elements into whose copy-on-write check can be made once,
+    /// before the loop: a copy that is never written is not observable, and nothing in the
+    /// loop can share the array again. It is only indexed, sliced, measured and iterated
+    /// there, never read whole or assigned, it is declared outside the loop, and when it is a
+    /// global or a shared local, the loop calls nothing. Checking uniqueness is an atomic
+    /// acquire load, which on every iteration keeps the CPU from overlapping iterations.
+    fn unique_in_loop(&self, s: &Stmt) -> Vec<VarRef> {
+        let mut stores = Vec::new();
+        let mut bad = HashSet::new();
+        flow::visit_stmts(s, &mut |s| match &s.kind {
+            SK::Assign(Place::Index(b, _), _) => {
+                if let Place::Var(v) = **b
+                    && !stores.contains(&v)
+                {
+                    stores.push(v);
+                }
+            }
+            SK::Assign(Place::Var(v), _) | SK::Let(Some(v), _) => {
+                bad.insert(*v);
+            }
+            SK::Destructure(ts, _) => bad.extend(ts.iter().filter_map(|t| t.0)),
+            _ => {}
+        });
+        stores.retain(|v| {
+            !bad.contains(v)
+                && matches!(
+                    self.p
+                        .types
+                        .kind(self.p.types.base(self.p.var_ty(self.func, *v))),
+                    TyKind::Array(_) | TyKind::Fixed(..)
+                )
+        });
+        if stores.is_empty() {
+            return stores;
+        }
+        let calls = crate::opt::util::Writes::of_stmt(s).calls;
+        // reads that cannot share the array
+        let mut reads: HashMap<VarRef, (usize, usize)> = HashMap::new();
+        flow::visit_stmt(s, &mut |e| match &e.kind {
+            EK::Var(v) => reads.entry(*v).or_default().0 += 1,
+            EK::Index(b, _) | EK::Slice(b, _, _) | EK::Len(b) => {
+                if let EK::Var(v) = b.kind {
+                    reads.entry(v).or_default().1 += 1;
+                }
+            }
+            _ => {}
+        });
+        flow::visit_stmts(s, &mut |s| {
+            if let SK::For { iter, .. } = &s.kind
+                && let EK::Var(v) = iter.kind
+            {
+                reads.entry(v).or_default().1 += 1;
+            }
+        });
+        stores.retain(|v| {
+            let (all, ok) = reads.get(v).copied().unwrap_or_default();
+            let shared = match v {
+                VarRef::Local(l) => !self.p.funcs[self.func].locals[*l].unshared(),
+                VarRef::Global(_) => true,
+            };
+            all == ok && !(shared && calls)
+        });
+        stores
+    }
+
+    fn stmt_kind(&mut self, s: &Stmt, h: usize) {
         match &s.kind {
             SK::Let(v, e) => {
                 let val = self.expr(e);
@@ -1187,8 +1272,11 @@ impl<'p> CGen<'p> {
                     let loc = self.loc(idx.span);
                     let len = format!("(*{bpv})->len");
                     let i = self.bounds_check(&i, &len, &loc, "index");
-                    // the array is copied first if it is shared, as `nc_arr_slot` does
-                    self.line(format!("nc_arr_unique({bpv});"));
+                    // the array is copied first if it is shared, as `nc_arr_slot` does, unless
+                    // that was done before the loop
+                    if !matches!(**b, Place::Var(v) if self.unique.contains(&v)) {
+                        self.line(format!("nc_arr_unique({bpv});"));
+                    }
                     format!("((({ec} *)(*{bpv})->data) + {i})")
                 } else {
                     let i = self.dollar_index(format!("(*{bpv})->len"), idx);

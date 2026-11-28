@@ -102,6 +102,13 @@
    A `for` loop reads the length of an array or string, or the keys of a map, once before
    its body runs, so it takes no reference to the value it iterates: element stores in the
    body find the array unshared and write in place, instead of copying it first.
+   An element store makes its array unique first (copy-on-write), which is an atomic acquire
+   load of the reference count; on every iteration of a loop it keeps the CPU from
+   overlapping iterations (8x slower on an Apple M-series loop of `a[i] = ...`). In release
+   builds, an array that a loop stores into is made unique once before the loop instead,
+   when nothing in the loop can share it again: it is only indexed, sliced, measured and
+   iterated there, never read whole or assigned, it is declared outside the loop, and when
+   it is a global or a shared local, the loop calls nothing.
    Operands (of operators, calls, literals, and the base of an index or slice) are evaluated
    left to right. The C for a value can read its variables after later operands have run,
    so a value that a later operand may change, by assigning a variable it reads or by a call
