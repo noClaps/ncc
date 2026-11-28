@@ -12,7 +12,8 @@
 //!   Only positions that always run when their statement does are considered.
 //! - *LICM*: a value expression in a loop whose variables the loop does not change is
 //!   computed once, before the loop: when it cannot panic (it may then run although the loop
-//!   does not), or when the loop's condition always evaluates it first.
+//!   does not), or when the loop's condition always evaluates it first, after nothing that
+//!   may panic (an operation whose check range analysis dropped cannot).
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -363,6 +364,15 @@ impl Cse<'_> {
         {
             add(k, e);
             return true;
+        }
+        // an operation whose check was dropped cannot panic where it is
+        if let EK::Unchecked(x) = &e.kind {
+            for c in unconditional_children(x) {
+                if !self.collect_first(c, invariant, add) {
+                    return false;
+                }
+            }
+            return unconditional_children(x).len() == count_children(x);
         }
         for c in unconditional_children(e) {
             if !self.collect_first(c, invariant, add) {

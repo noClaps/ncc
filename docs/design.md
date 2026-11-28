@@ -85,7 +85,7 @@
      variables change, the first evaluation is bound to a local where it runs
      (`EK::Bind`), so a panic still happens there. A value expression in a loop that the loop
      does not change is computed once before it, either when it cannot panic or when the
-     loop condition evaluates it before anything else. Checks dropped by range analysis are
+     loop condition evaluates it before anything else that may panic. Checks dropped by range analysis are
      proven only where they are, so moved code counts them as checked.
 7. **Dead code elimination** (`src/dce.rs`, release mode only): removes stores to variables
    that kept code never reads, and discarded expressions, when they have no effect. Effect-free
