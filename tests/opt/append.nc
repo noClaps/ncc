@@ -1,7 +1,7 @@
 // `x = x <> e` appends in place, and an array literal is pushed without being built.
 // When `e` may change `x` (a call, with `x` a global), the copy is made instead.
 // expect-c: nc_str_cat_into(
-// expect-c: nc_arr_push(
+// expect-c: ->len++] = 
 // expect-count: 1 nc_arr_cat(
 // reject-c: nc_str_cat(
 int n = @as(int, @args().len) + 3

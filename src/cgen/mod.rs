@@ -740,7 +740,16 @@ impl<'p> CGen<'p> {
     fn unique_in_loop(&self, s: &Stmt) -> Vec<VarRef> {
         let mut stores = Vec::new();
         let mut bad = HashSet::new();
+        // `v = v <> [..]` appends to `v` in place (see `append_in_place`), reading it only
+        // to push onto it
+        let mut appends: HashMap<VarRef, usize> = HashMap::new();
         flow::visit_stmts(s, &mut |s| match &s.kind {
+            SK::Assign(Place::Var(v), e) if pushes_onto(*v, e) => {
+                if !stores.contains(v) {
+                    stores.push(*v);
+                }
+                *appends.entry(*v).or_default() += 1;
+            }
             SK::Assign(Place::Index(b, _, _), _) => {
                 if let Place::Var(v) = **b
                     && !stores.contains(&v)
@@ -787,6 +796,7 @@ impl<'p> CGen<'p> {
         });
         stores.retain(|v| {
             let (all, ok) = reads.get(v).copied().unwrap_or_default();
+            let ok = ok + appends.get(v).copied().unwrap_or(0);
             let shared = match v {
                 VarRef::Local(l) => !self.p.funcs[self.func].locals[*l].unshared(),
                 VarRef::Global(_) => true,
@@ -1178,10 +1188,14 @@ impl<'p> CGen<'p> {
         {
             let vals = self.owned_all(items);
             let ec = self.ct(elem_of(&self.p.types, ty).unwrap());
-            self.line(format!("nc_arr_unique(&{lv});"));
+            // unless that was done before the loop
+            if !matches!(place, Place::Var(v) if self.unique.contains(v)) {
+                self.line(format!("nc_arr_unique(&{lv});"));
+            }
             self.line(format!("nc_arr_reserve({lv}, {});", vals.len()));
+            // the room is there: the elements are written straight in
             for v in vals {
-                self.line(format!("nc_arr_push(&{lv}, &({ec}){{{v}}});"));
+                self.line(format!("(({ec} *){lv}->data)[{lv}->len++] = {v};"));
             }
             return true;
         }
@@ -2917,6 +2931,18 @@ fn c_params(ps: Vec<String>) -> String {
     } else {
         ps.join(", ")
     }
+}
+
+/// Whether `e`, assigned to `v`, is `v <> [..]` with a non-empty literal that does not read
+/// `v` whole: the statement pushes onto `v` and leaves it as unique as it was.
+fn pushes_onto(v: VarRef, e: &Expr) -> bool {
+    let EK::Binary(BinOp::Concat, l, r) = &e.kind else {
+        return false;
+    };
+    let EK::Array(items) = &r.kind else {
+        return false;
+    };
+    matches!(l.kind, EK::Var(x) if x == v) && !items.is_empty()
 }
 
 /// Whether `e` reads exactly the place `p` (which has no indexing).

@@ -41,3 +41,17 @@ for i in f {
   f[i] = 0
 }
 @println(f0, " ", f)
+// appending in a loop to an array shared before it, and to one shared inside it
+fn grow(int n) int[] {
+  mut int[] xs = [1]
+  int[] before = xs
+  mut int[][] snaps = []
+  mut int i = 0
+  while i < n {
+    xs = xs <> [i, i * 2]
+    snaps = snaps <> [xs]
+    i = i + 1
+  }
+  return before <> xs <> snaps[0] <> snaps[n - 1]
+}
+@println(grow(@as(int, @args().len) + 2))

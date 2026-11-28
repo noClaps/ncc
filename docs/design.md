@@ -115,7 +115,8 @@
    builds, an array that a loop stores into is made unique once before the loop instead,
    when nothing in the loop can share it again: it is only indexed, sliced, measured and
    iterated there, never read whole or assigned, it is declared outside the loop, and when
-   it is a global or a shared local, the loop calls nothing.
+   it is a global or a shared local, the loop calls nothing. Pushing an array literal onto it
+   (`x = x <> [..]`, below) counts as a store.
    Operands (of operators, calls, literals, and the base of an index or slice) are evaluated
    left to right. The C for a value can read its variables after later operands have run,
    so a value that a later operand may change, by assigning a variable it reads or by a call
@@ -125,7 +126,7 @@
    field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
    the only reference to its value, growing its buffer geometrically, so a loop of appends
    takes linear time; a shared value is copied as before. An array literal on the right is
-   pushed element by element (`nc_arr_push`) without being built. This is done only when `e`
+   written straight into the reserved room, element by element, without being built. This is done only when `e`
    cannot change `x`: it does not assign `x`, and when `x` is a global or a shared local, it
    calls nothing. Strings record the capacity of their inline buffer (`cap`, 0 for static
    strings) for this.
