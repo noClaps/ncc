@@ -16,7 +16,7 @@
 //! Array lengths are related to integers as well: `a.len == x + c` from a known length and a
 //! known integer, kept through `x = x + k` and `a = a <> [..]`, and `y <= a.len` where a
 //! condition gives `y <= x` for such an `x`. An array filled in a loop as it counts is then
-//! known to be long enough after it. An index that passed its check, `a[x + k]`, gives
+//! known to be long enough after it. A known length also bounds indices directly. An index that passed its check, `a[x + k]`, gives
 //! `x + k < a.len` (and `x + k >= 0`) from there on, so the same element is read or stored
 //! again without a check, and `x + k` cannot overflow. `x - y` cannot overflow where
 //! `y < x` (with `y` not negative, for `int`).
@@ -336,7 +336,9 @@ impl Checks<'_> {
             }
             _ => false,
         };
-        Some(by_fact || fixed.is_some_and(|n| ri.1 < n))
+        // the length the array is known to have here
+        let known = (arr.zip(st.as_ref())).and_then(|(a, env)| env.alen.get(&a).copied());
+        Some(by_fact || fixed.or(known).is_some_and(|n| ri.1 < n))
     }
 
     /// Rewrite the `int` index `i`, proven not negative, as a `uint`, whose indexing checks

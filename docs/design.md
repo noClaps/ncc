@@ -74,6 +74,7 @@
      a `uint`, so only the upper bound is checked. Array lengths are related to integer
      locals too: a known length (from a literal, then shifted by `a = a <> [..]`) and a
      known integer give `a.len == x + c`, which `x = x + k` and appending keep up to date.
+     An index below such a known length is in bounds.
      A loop that fills an array as it counts keeps that fact, and its exit condition
      (`x >= n`) then gives `n <= a.len`, so indices `x + k` and those below `n` are in bounds.
      All of this is forgotten when the array or the integer changes in any other way.
