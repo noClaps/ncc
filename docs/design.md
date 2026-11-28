@@ -63,7 +63,8 @@
    - *Range analysis* (`checks.rs`): integer locals, and globals between the calls that may
      change them, are tracked as intervals, with facts `x < y` and `x < a.len`. Loop and `if`
      conditions, `assert`s and `and`/`or` operands narrow them, and loops are run to a fixed
-     point with widening. Arithmetic that cannot overflow or divide by zero, `int`/`uint`
+     point with widening, which stops a growing bound at the largest index (`int`'s largest less
+     one) and a falling one at 0 before giving up on it. Arithmetic that cannot overflow or divide by zero, `int`/`uint`
      conversions that cannot fail, and array indexing that is in bounds are marked
      `EK::Unchecked` and written as the plain C operation. A length compared through
      `@as(int, a.len)`, and an index converted with `@as`, keep their facts. Element stores

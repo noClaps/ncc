@@ -4,7 +4,7 @@
 //! of the values they may hold, and facts `x < y` and `x < a.len` relating them to other
 //! locals and to array lengths. Conditions of `while`, `if` and `assert`, and the operands of
 //! `and` and `or`, narrow what is known where they hold; loops are run to a fixed point (with
-//! widening). An operation whose check is then proven to pass is wrapped in
+//! widening, which stops a growing bound at `int`'s largest index first). An operation whose check is then proven to pass is wrapped in
 //! `EK::Unchecked`, which the C backend writes as the plain C operation:
 //!
 //! - `+ - * / %` on `int`, `uint` and `byte` that cannot overflow or divide by zero;
@@ -162,8 +162,19 @@ fn widen(prev: &State, next: State) -> State {
             if r.0 < p.0 || r.1 > p.1 {
                 // dropping the entry falls back to the type's interval, which only loses
                 // precision; keep the side that is stable
-                let lo = if r.0 < p.0 { i128::MIN } else { r.0 };
-                let hi = if r.1 > p.1 { i128::MAX } else { r.1 };
+                // a moving bound stops first at the thresholds that indexing gives: no index
+                // is negative, or above `int`'s largest less one
+                let lo = match r.0 {
+                    lo if lo >= p.0 => lo,
+                    lo if lo >= 0 => 0,
+                    _ => i128::MIN,
+                };
+                let hi = match r.1 {
+                    hi if hi <= p.1 => hi,
+                    hi if hi < i64::MAX as i128 => i64::MAX as i128 - 1,
+                    hi if hi == i64::MAX as i128 => i64::MAX as i128,
+                    _ => i128::MAX,
+                };
                 *r = (lo, hi);
             }
             true
@@ -632,7 +643,8 @@ impl Checks<'_> {
         let saved = self.rewrite;
         self.rewrite = false;
         let mut converged = false;
-        for round in 0..6 {
+        // widening moves each bound at most three times
+        for round in 0..9 {
             let (body_st, _) = self.iteration(s, head.clone(), len_fact);
             let next = join(head.clone(), body_st);
             let next = if round >= 2 { widen(&head, next) } else { next };
