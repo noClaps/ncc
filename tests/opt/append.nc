@@ -13,10 +13,13 @@ while i < n {
   s = s <> "{i},"
   i = i + 1
 }
-// recursive, so it stays a call
+// recursive, so it stays a call, and it changes `a`, which stays a global
 fn more(int k) int[] {
   return if {
-    k <= 0 -> { break [k] }
+    k <= 0 -> {
+      a = a <> [k]
+      break [k]
+    }
     _ -> { break more(k - 1) }
   }
 }

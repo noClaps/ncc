@@ -42,6 +42,10 @@
      value become direct calls first. A function that throws is inlined only into a `try`,
      which passes its errors on unchanged. Functions with captures or nested functions are
      left alone. Folding and propagation then run again over the inlined code.
+   - *Demotion* (`demote.rs`): after inlining, a global that no function still reached from
+     `main` or a test reads or writes, declared by one `let` in `main`'s own block, becomes a
+     local of `main`. Top-level code then gets what locals get: scalar replacement, hoisting,
+     length facts and in-place appends.
    - *Simplification* (`simplify.rs`): an inlined `if` whose only `break` ends its arm is
      spliced into the enclosing block. When it sits inside a larger expression, it is first
      moved into a `let` of its own, provided what runs before it in the statement has no

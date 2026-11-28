@@ -1,6 +1,6 @@
 // Struct and tuple locals built from literals and used only by field become a local per
 // field, nested ones included; one read whole stays a struct.
-// expect-c: v_x = g
+// expect-c: _v_x = v
 // reject-c: nc_Seg
 // expect-count: 1 nc_V v
 struct V {
@@ -32,4 +32,4 @@ while i < n {
   i = i + 1
 }
 V w = keep(V{.x = n, .y = 1})
-@println(total, " ", w.x)
+@println(total, " ", w)
