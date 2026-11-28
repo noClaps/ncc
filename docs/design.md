@@ -145,7 +145,8 @@
    scope), when the variable was declared before it and nothing in the local's scope can
    change the variable: it is not assigned or stored into there, and when it is a global or
    a shared local, nothing is called. A local that is boxed or captured takes its own
-   reference.
+   reference, and so does a local of the outermost block of a function that makes tail
+   calls, which replace the parameters it could borrow from.
    In every mode, `x = x <> e` on a dynamic array or string, where `x` is a variable or a
    field of one, appends to `x` in place (`nc_arr_cat_into`, `nc_str_cat_into`) when `x` is
    the only reference to its value, growing its buffer geometrically, so a loop of appends

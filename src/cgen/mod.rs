@@ -616,6 +616,9 @@ impl<'p> CGen<'p> {
         }
         if looped {
             self.line("for (;;) {");
+        } else if !is_init {
+            // a tail call replaces the parameters a local could borrow from
+            self.mark_borrows(&f.body.stmts);
         }
         self.stmts(stmts.into_iter());
         self.end_scope(h);
@@ -701,16 +704,22 @@ impl<'p> CGen<'p> {
     // ------------------------------------------------------------ statements
 
     fn block_stmts(&mut self, b: &Block) {
+        self.mark_borrows(&b.stmts);
+        self.stmts(b.stmts.iter());
+    }
+
+    /// Note the `let`s among `stmts`, a block's, whose locals borrow their value (release
+    /// builds).
+    fn mark_borrows(&mut self, stmts: &[Stmt]) {
         if self.release {
-            for (k, s) in b.stmts.iter().enumerate() {
+            for (k, s) in stmts.iter().enumerate() {
                 if let SK::Let(Some(VarRef::Local(l)), e) = &s.kind
-                    && self.borrows(*l, e, &b.stmts[k + 1..])
+                    && self.borrows(*l, e, &stmts[k + 1..])
                 {
                     self.borrowed.insert(std::ptr::from_ref(s));
                 }
             }
         }
-        self.stmts(b.stmts.iter());
     }
 
     /// Statements in sequence. An array stays unique after a store into it, through the
