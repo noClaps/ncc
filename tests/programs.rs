@@ -128,6 +128,43 @@ fn runtime_failures() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Release folds that need only part of an expression to be constant (`programs/folding.nc`
+/// checks that the output is unchanged).
+#[test]
+fn partial_folds() {
+    let dir = std::env::temp_dir().join(format!("ncc-folds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("folding.c");
+    let status = Command::new(ncc())
+        .args(["build", "-r", "-f", "c", "-o"])
+        .arg(&out)
+        .arg(root().join("programs/folding.nc"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let c = std::fs::read_to_string(&out).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    for want in [
+        // adjacent literal pieces are written together
+        "\"x3y\", 3)",
+        "\"z 4!\", 4)",
+        // trailing literals of a `<>` chain are joined
+        "\"abc\"}",
+        "\"qr\"}",
+        "(int64_t[]){1, 2}",
+        // `.len` and indexing of array literals
+        "puts(\"3 2\")",
+        "\"5 \", 2)",
+    ] {
+        assert!(c.contains(want), "missing `{want}` in the generated C");
+    }
+    assert_eq!(
+        c.matches("nc_str_cat(").count(),
+        4,
+        "one definition and three calls"
+    );
+}
+
 #[test]
 fn build_formats() {
     let dir = std::env::temp_dir().join(format!("ncc-formats-{}", std::process::id()));

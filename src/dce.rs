@@ -183,7 +183,7 @@ fn place_pure(pl: &Place) -> bool {
 
 /// Whether evaluating `e` has no observable effect: no output, calls, control transfer or
 /// panics. Allocation is not observable.
-fn pure(p: &Program, e: &Expr) -> bool {
+pub(crate) fn pure(p: &Program, e: &Expr) -> bool {
     let float = |e: &Expr| matches!(p.types.kind(e.ty), TyKind::Float);
     match &e.kind {
         EK::Lit(_)

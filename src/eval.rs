@@ -80,6 +80,9 @@ pub struct Evaluator<'p> {
     depth: usize,
     /// constants known for immutable globals
     gconst: HashMap<GlobalId, Val>,
+    /// lengths known for immutable variables bound to array literals (locals: of the function
+    /// being folded)
+    lens: HashMap<VarRef, u64>,
     /// every always-panicking expression found
     errs: Vec<Diag>,
     /// per function, the globals it may change, directly or through calls (`None`: any)
@@ -165,6 +168,7 @@ impl<'p> Evaluator<'p> {
             fuel: 0,
             depth: 0,
             gconst: HashMap::new(),
+            lens: HashMap::new(),
             errs: vec![],
             gwrites: vec![],
             budget: PROP_FUEL,
@@ -189,6 +193,7 @@ impl<'p> Evaluator<'p> {
             ev.init_gconst();
             let mut funcs = p.funcs.clone();
             for f in &mut funcs {
+                ev.lens.retain(|v, _| matches!(v, VarRef::Global(_)));
                 ev.fold_block(&mut f.body, &f.locals, &mut HashMap::new());
             }
             (funcs, ev.errs)
@@ -219,6 +224,12 @@ impl<'p> Evaluator<'p> {
                 && let Ok(Some(v)) = self.try_const(e)
             {
                 self.gconst.insert(*g, v);
+            }
+            if let SK::Let(Some(v @ VarRef::Global(g)), e) = &s.kind
+                && !p.globals[*g].mutable
+                && let Some(n) = array_lit_len(e)
+            {
+                self.lens.insert(*v, n);
             }
             // destructured immutable globals: `str os, str cpu = @target()`
             if let SK::Destructure(targets, e) = &s.kind
@@ -284,6 +295,14 @@ impl<'p> Evaluator<'p> {
         {
             consts.insert(*l, lit_to_val(lit));
         }
+        if let SK::Let(Some(v @ VarRef::Local(l)), e) = &s.kind
+            && !locals[*l].mutable
+            && !locals[*l].boxed
+            && locals[*l].kind == LocalKind::Normal
+            && let Some(n) = array_lit_len(e)
+        {
+            self.lens.insert(*v, n);
+        }
         if let Some(b) = s.body_mut() {
             self.fold_block(b, locals, consts);
         }
@@ -323,6 +342,10 @@ impl<'p> Evaluator<'p> {
         if let EK::If(i) = &mut e.kind {
             self.select_arm(i);
         }
+        if let Some(x) = self.fold_shape(e) {
+            *e = x;
+            return Ok(());
+        }
         // this node
         let foldable = match &e.kind {
             EK::Unary(..)
@@ -345,6 +368,65 @@ impl<'p> Evaluator<'p> {
             *e = x;
         }
         Ok(())
+    }
+
+    /// Fold what is known from the shape of `e` though not all of its inputs are constant:
+    /// `.len` of an array literal (or a variable bound to one), indexing an array literal with
+    /// a constant, and runs of literals at the end of a `<>` chain (`s <> "a" <> "b"`).
+    fn fold_shape(&mut self, e: &mut Expr) -> Option<Expr> {
+        let lit = |kind, ty| Expr {
+            kind,
+            ty,
+            span: e.span,
+        };
+        match &mut e.kind {
+            EK::Len(b) => {
+                let n = match &b.kind {
+                    EK::Var(v) => *self.lens.get(v)?,
+                    _ if crate::dce::pure(self.p, b) => array_lit_len(b)?,
+                    _ => return None,
+                };
+                Some(lit(EK::Lit(Lit::UInt(n)), e.ty))
+            }
+            EK::Index(b, i) => {
+                let xs = array_lit(b)?;
+                let i = match i.kind {
+                    EK::Lit(Lit::Int(i)) => usize::try_from(i).ok()?,
+                    EK::Lit(Lit::UInt(i)) => usize::try_from(i).ok()?,
+                    _ => return None,
+                };
+                // the other elements are dropped, so they must have no effect
+                let others = xs.iter().enumerate().filter(|(j, _)| *j != i);
+                if i >= xs.len() || !others.clone().all(|(_, x)| crate::dce::pure(self.p, x)) {
+                    return None;
+                }
+                Some(xs[i].clone())
+            }
+            EK::Binary(BinOp::Concat, l, r) => {
+                let t = &self.p.types;
+                let EK::Binary(BinOp::Concat, ll, lr) = &mut l.kind else {
+                    return None;
+                };
+                let seq = matches!(t.kind(t.base(e.ty)), TyKind::Str | TyKind::Array(_));
+                if !seq
+                    || !is_lit_tree(lr)
+                    || !is_lit_tree(r)
+                    || l.ty != e.ty
+                    || lr.ty != e.ty
+                    || r.ty != e.ty
+                {
+                    return None;
+                }
+                let tail = lit(EK::Binary(BinOp::Concat, lr.clone(), r.clone()), e.ty);
+                let tail = val_expr(&self.try_const(&tail).ok()??, e.ty, e.span, t)?;
+                let head = std::mem::replace(&mut **ll, lit(EK::None, e.ty));
+                Some(lit(
+                    EK::Binary(BinOp::Concat, Box::new(head), Box::new(tail)),
+                    e.ty,
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// When an `if` is decided at compile time, keep only the arm that runs.
@@ -1492,6 +1574,20 @@ fn is_lit_tree(e: &Expr) -> bool {
         EK::Some(x) | EK::Retype(x) => is_lit_tree(x),
         _ => false,
     }
+}
+
+/// The elements of an array literal (fixed or dynamic).
+fn array_lit(e: &Expr) -> Option<&[Expr]> {
+    match &e.kind {
+        EK::Array(xs) => Some(xs),
+        EK::Retype(x) => array_lit(x),
+        _ => None,
+    }
+}
+
+/// The length of an array literal.
+fn array_lit_len(e: &Expr) -> Option<u64> {
+    array_lit(e).map(|xs| xs.len() as u64)
 }
 
 /// Whether the operands of an operator expression are all literals (or `$`).

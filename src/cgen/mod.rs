@@ -1449,10 +1449,21 @@ impl<'p> CGen<'p> {
     fn new_sb(&mut self, parts: &[Expr]) -> String {
         let sb = self.fresh("sb");
         self.line(format!("nc_sb {sb} = nc_sb_new();"));
+        let mut text = String::new();
         for p in parts {
-            self.fmt_into(&sb, p);
+            self.fmt_into(&sb, p, &mut text);
         }
+        self.put_text(&sb, &mut text);
         sb
+    }
+
+    /// Write the literal text gathered by `fmt_into` into the string builder `sb`.
+    fn put_text(&mut self, sb: &str, text: &mut String) {
+        if !text.is_empty() {
+            let lit = c_escape_bytes(text.as_bytes());
+            self.line(format!("nc_sb_put(&{sb}, \"{lit}\", {});", text.len()));
+            text.clear();
+        }
     }
 
     /// The string form of a value of type `ty`.
@@ -1464,21 +1475,21 @@ impl<'p> CGen<'p> {
 
     /// Append the string form of `e` to the string builder `sb`, writing the parts of string
     /// conversions and interpolations straight into it instead of building each separately.
-    fn fmt_into(&mut self, sb: &str, e: &Expr) {
+    /// Literal text is gathered in `text`, so adjacent literals are written with one call.
+    fn fmt_into(&mut self, sb: &str, e: &Expr, text: &mut String) {
+        if let Some(s) = lit_text(e) {
+            text.push_str(&s);
+            return;
+        }
         match &e.kind {
-            EK::Lit(Lit::Str(s)) => {
-                if !s.is_empty() {
-                    let lit = c_escape_bytes(s.as_bytes());
-                    self.line(format!("nc_sb_put(&{sb}, \"{lit}\", {});", s.len()));
-                }
-            }
             EK::Format(parts) => {
                 for p in parts {
-                    self.fmt_into(sb, p);
+                    self.fmt_into(sb, p, text);
                 }
             }
-            EK::ToStr(x) => self.fmt_into(sb, x),
+            EK::ToStr(x) => self.fmt_into(sb, x, text),
             _ => {
+                self.put_text(sb, text);
                 let v = self.expr(e);
                 self.str_into(sb, e.ty, &v.code);
             }
