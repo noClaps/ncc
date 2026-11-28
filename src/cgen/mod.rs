@@ -1019,7 +1019,13 @@ impl<'p> CGen<'p> {
                 let p = self.place_ptr(base);
                 let i = self.index_value(idx);
                 let loc = self.loc(e.span);
-                self.line(format!("nc_str_set({p}, {i}, {cv}, {loc});"));
+                if self.release {
+                    let sp = self.decl("nc_str **", "sp", &p);
+                    let i = self.bounds_check(&i, &format!("(*{sp})->clen"), &loc, "string index");
+                    self.line(format!("nc_str_set_u({sp}, {i}, {cv});"));
+                } else {
+                    self.line(format!("nc_str_set({p}, {i}, {cv}, {loc});"));
+                }
                 return;
             }
         }
@@ -1124,7 +1130,8 @@ impl<'p> CGen<'p> {
                 } else if self.release {
                     let i = self.dollar_index(format!("(*{bpv})->len"), idx);
                     let loc = self.loc(idx.span);
-                    let i = self.bounds_check(&i, &format!("(*{bpv})"), &loc);
+                    let len = format!("(*{bpv})->len");
+                    let i = self.bounds_check(&i, &len, &loc, "index");
                     // the array is copied first if it is shared, as `nc_arr_slot` does
                     self.line(format!("nc_arr_unique({bpv});"));
                     format!("((({ec} *)(*{bpv})->data) + {i})")
@@ -1139,16 +1146,21 @@ impl<'p> CGen<'p> {
 
     /// Check (release builds, inline) that index `i` is within the array `arr`; returns the
     /// index, held in a variable when it is not one already.
-    fn bounds_check(&mut self, i: &str, arr: &str, loc: &str) -> String {
-        let i = if is_simple(i) {
-            i.to_string()
-        } else {
-            self.decl("uint64_t", "ix", i)
-        };
+    fn bounds_check(&mut self, i: &str, len: &str, loc: &str, what: &str) -> String {
+        let i = self.simple_u64(i, "ix");
         self.line(format!(
-            "if ({i} >= (uint64_t){arr}->len) nc_panic(\"index out of bounds\", {loc});"
+            "if ({i} >= (uint64_t){len}) nc_panic(\"{what} out of bounds\", {loc});"
         ));
         i
+    }
+
+    /// `code`, a `uint64_t`, as a name or literal: held in a new variable when it is not one.
+    fn simple_u64(&mut self, code: &str, prefix: &str) -> String {
+        if is_simple(code) {
+            code.to_string()
+        } else {
+            self.decl("uint64_t", prefix, code)
+        }
     }
 
     /// An index into a sequence of length `len`, where `$` is the last index.
@@ -1176,6 +1188,10 @@ impl<'p> CGen<'p> {
         let v = self.expr(idx);
         if idx.ty == INT {
             let loc = self.loc(idx.span);
+            // a literal that is not negative needs no test
+            if v.code.bytes().all(|b| b.is_ascii_digit()) {
+                return v.code;
+            }
             if self.release {
                 let x = self.decl("int64_t", "ix", &v.code);
                 self.line(format!("if ({x} < 0) nc_panic(\"negative index\", {loc});"));
@@ -1315,13 +1331,23 @@ impl<'p> CGen<'p> {
                         let kn = self.decl(&c, "k", &kv.code);
                         format!("(*({ec} *)nc_map_get({bn}, &{kn}, {loc}))")
                     }
+                    TyKind::Str if self.release => {
+                        let i = self.dollar_index(format!("{bn}->clen"), idx);
+                        let len = format!("{bn}->clen");
+                        let i = self.bounds_check(&i, &len, &loc, "string index");
+                        // ASCII strings index their bytes directly
+                        format!(
+                            "({bn}->blen == {bn}->clen ? (uint32_t)(unsigned char){bn}->data[{i}] : nc_str_at_u({bn}, {i}))"
+                        )
+                    }
                     TyKind::Str => {
                         let i = self.dollar_index(format!("{bn}->clen"), idx);
                         format!("nc_str_at({bn}, {i}, {loc})")
                     }
                     _ if self.release => {
                         let i = self.dollar_index(format!("{bn}->len"), idx);
-                        let i = self.bounds_check(&i, &bn, &loc);
+                        let len = format!("{bn}->len");
+                        let i = self.bounds_check(&i, &len, &loc, "index");
                         format!("((({ec} *){bn}->data)[{i}])")
                     }
                     _ => {
@@ -1344,6 +1370,14 @@ impl<'p> CGen<'p> {
                 } else {
                     "nc_arr"
                 };
+                if self.release {
+                    let l = self.simple_u64(&l, "lo");
+                    let h = self.simple_u64(&h, "hi");
+                    self.line(format!(
+                        "if ({l} > {h} || {h} >= (uint64_t){bn}->{len}) nc_panic(\"slice out of bounds\", {loc});"
+                    ));
+                    return self.temp(ty, &format!("{f}_slice_u({bn}, {l}, {h})"));
+                }
                 self.temp(ty, &format!("{f}_slice({bn}, {l}, {h}, {loc})"))
             }
             EK::Dollar => match self.dollar.last().cloned() {

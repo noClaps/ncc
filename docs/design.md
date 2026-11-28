@@ -85,11 +85,13 @@
    optimised by then, so `-O3` only adds what depends on the target machine (register
    allocation, instruction selection, vectorisation). `NCC_BACKEND_OPT` overrides the level.
    Release builds also write the checks of integer arithmetic, negation, `int`/`uint`
-   conversions, array indexing (bounds, negative indices, `$` of an empty array) and
-   array element stores inline (`ckd_add` and an `nc_panic` call, say) instead of calling
-   the runtime's checked helpers, so they cost no call even when the C compiler does not
-   inline. Debug builds keep the helper calls (`nc_add_i64`, `nc_arr_at`), which read more
-   easily.
+   conversions, array and string indexing (bounds, negative indices, `$` of an empty
+   sequence), element stores and slices inline (`ckd_add` and an `nc_panic` call, say)
+   instead of calling the runtime's checked helpers, so they cost no call even when the C
+   compiler does not inline. What is left to the runtime, such as decoding UTF-8 or copying
+   a slice, goes to its unchecked `_u` forms (`nc_str_at_u`); indexing an ASCII string reads
+   its byte directly. Debug builds keep the helper calls (`nc_add_i64`, `nc_arr_at`), which
+   read more easily.
    Release builds also shrink the binary without slowing it down. They compile with
    `-ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables`.
    They link executables with the target's dead-stripping and symbol-stripping flags: on macOS,

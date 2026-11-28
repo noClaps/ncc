@@ -373,25 +373,32 @@ static int64_t nc_str_offset(const nc_str *s, uint64_t i) {
   return off;
 }
 
-static uint32_t nc_str_at(const nc_str *s, uint64_t i, const char *loc) {
-  if (i >= (uint64_t)s->clen) nc_panic("string index out of bounds", loc);
+/* the i-th scalar of a string that has more than i (the `_u` functions are the unchecked
+   forms that release builds call once they have checked the bounds inline) */
+static uint32_t nc_str_at_u(const nc_str *s, uint64_t i) {
   int64_t off = nc_str_offset(s, i);
   uint32_t c;
   nc_utf8_decode((const unsigned char *)s->data + off, s->blen - off, &c);
   return c;
 }
+static uint32_t nc_str_at(const nc_str *s, uint64_t i, const char *loc) {
+  if (i >= (uint64_t)s->clen) nc_panic("string index out of bounds", loc);
+  return nc_str_at_u(s, i);
+}
 
 /* s[lo:hi], bounds inclusive (`lo <= hi < clen`) and counted in scalars */
-static nc_str *nc_str_slice(const nc_str *s, uint64_t lo, uint64_t hi, const char *loc) {
-  if (lo > hi || hi >= (uint64_t)s->clen) nc_panic("slice out of bounds", loc);
+static nc_str *nc_str_slice_u(const nc_str *s, uint64_t lo, uint64_t hi) {
   int64_t a = nc_str_offset(s, lo), b = nc_str_offset(s, hi + 1);
   return nc_str_new(s->data + a, b - a);
 }
+static nc_str *nc_str_slice(const nc_str *s, uint64_t lo, uint64_t hi, const char *loc) {
+  if (lo > hi || hi >= (uint64_t)s->clen) nc_panic("slice out of bounds", loc);
+  return nc_str_slice_u(s, lo, hi);
+}
 
-/* s[i] = c (copy-on-write) */
-static void nc_str_set(nc_str **sp, uint64_t i, uint32_t c, const char *loc) {
+/* s[i] = c (copy-on-write), for `i < clen` */
+static void nc_str_set_u(nc_str **sp, uint64_t i, uint32_t c) {
   nc_str *s = *sp;
-  if (i >= (uint64_t)s->clen) nc_panic("string index out of bounds", loc);
   int64_t off = nc_str_offset(s, i);
   uint32_t old;
   int olen = nc_utf8_decode((const unsigned char *)s->data + off, s->blen - off, &old);
@@ -406,6 +413,10 @@ static void nc_str_set(nc_str **sp, uint64_t i, uint32_t c, const char *loc) {
   free(tmp);
   nc_str_release(s);
   *sp = r;
+}
+static void nc_str_set(nc_str **sp, uint64_t i, uint32_t c, const char *loc) {
+  if (i >= (uint64_t)(*sp)->clen) nc_panic("string index out of bounds", loc);
+  nc_str_set_u(sp, i, c);
 }
 
 static bool nc_str_has_str(const nc_str *s, const nc_str *sub) {
@@ -564,9 +575,12 @@ static nc_arr *nc_arr_copy(const nc_ti *ti, const void *data, int64_t n) {
   return a;
 }
 /* a[lo:hi], bounds inclusive (`lo <= hi < len`): a new array holding copies */
+static nc_arr *nc_arr_slice_u(const nc_arr *a, uint64_t lo, uint64_t hi) {
+  return nc_arr_copy(a->ti, (char *)a->data + lo * a->ti->size, (int64_t)(hi + 1 - lo));
+}
 static nc_arr *nc_arr_slice(const nc_arr *a, uint64_t lo, uint64_t hi, const char *loc) {
   if (lo > hi || hi >= (uint64_t)a->len) nc_panic("slice out of bounds", loc);
-  return nc_arr_copy(a->ti, (char *)a->data + lo * a->ti->size, (int64_t)(hi + 1 - lo));
+  return nc_arr_slice_u(a, lo, hi);
 }
 /* make `*ap` uniquely owned (copy-on-write) */
 static void nc_arr_unique(nc_arr **ap) {
