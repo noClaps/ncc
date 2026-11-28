@@ -74,6 +74,8 @@
      A loop that fills an array as it counts keeps that fact, and its exit condition
      (`x >= n`) then gives `n <= a.len`, so indices `x + k` and those below `n` are in bounds.
      All of this is forgotten when the array or the integer changes in any other way.
+     An index that passed its check gives `x + k < a.len` from there on, so reading or storing
+     `a[x + k]` again, or `a[x]`, needs no check, and neither does `x + k` itself.
    - *CSE and LICM* (`cse.rs`): a *value expression* has a primitive type and is built from
      variables nothing else can change, arithmetic, comparisons, numeric conversions,
      lengths, fields and array indexing. When one is evaluated again in a block before its

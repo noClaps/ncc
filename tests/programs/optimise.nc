@@ -213,3 +213,29 @@ fn changing(int n) int {
   return s
 }
 @println(changing(one * 4))
+
+// ---- facts from passed checks
+
+// a bubble sort: each index is checked once per comparison, then stored without checks
+fn bubble(int[] input) int[] {
+  mut int[] xs = input
+  uint n = xs.len
+  mut uint i = 0
+  while i < n {
+    mut uint j = 0
+    while j + 1 < n - i {
+      if {
+        xs[j] > xs[j + 1] -> {
+          int t = xs[j]
+          xs[j] = xs[j + 1]
+          xs[j + 1] = t
+        }
+        _ -> {}
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return xs
+}
+@println(bubble([5, one, 4, 2, 3, 0 - one]))

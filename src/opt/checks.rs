@@ -16,7 +16,9 @@
 //! Array lengths are related to integers as well: `a.len == x + c` from a known length and a
 //! known integer, kept through `x = x + k` and `a = a <> [..]`, and `y <= a.len` where a
 //! condition gives `y <= x` for such an `x`. An array filled in a loop as it counts is then
-//! known to be long enough after it.
+//! known to be long enough after it. An index that passed its check, `a[x + k]`, gives
+//! `x + k < a.len` (and `x + k >= 0`) from there on, so the same element is read or stored
+//! again without a check, and `x + k` cannot overflow.
 //!
 //! Locals that no other code can change (not captured or aliased) are tracked, and globals
 //! unless the program spawns tasks: what is known about a global is forgotten at each call
@@ -50,6 +52,8 @@ struct Env {
     eq: HashSet<(VarRef, VarRef, i128)>,
     /// `x <= a.len`, as `(x, a)`
     le: HashSet<(VarRef, VarRef)>,
+    /// `x + k < a.len` for `k >= 1`, as `(x, a, k)`, from indexing that passed its check
+    off: HashSet<(VarRef, VarRef, i128)>,
 }
 
 /// What is known at a point: `None` where it cannot be reached.
@@ -137,6 +141,7 @@ fn join(a: State, b: State) -> State {
             a.alen.retain(|k, n| b.alen.get(k) == Some(n));
             a.eq.retain(|f| b.eq.contains(f));
             a.le.retain(|f| b.le.contains(f));
+            a.off.retain(|f| b.off.contains(f));
             Some(a)
         }
     }
@@ -183,6 +188,7 @@ fn value_of<'e>(ts: &crate::types::Types, e: &'e Expr) -> &'e Expr {
 fn offset_var(ts: &crate::types::Types, e: &Expr) -> Option<(VarRef, i128)> {
     let lit = |x: &Expr| match value_of(ts, x).kind {
         EK::Lit(Lit::Int(n)) => Some(n as i128),
+        EK::Lit(Lit::UInt(n)) => Some(n as i128),
         _ => None,
     };
     let var = |x: &Expr| match value_of(ts, x).kind {
@@ -269,6 +275,7 @@ impl Checks<'_> {
         env.alen.retain(|a, _| !hit(a));
         env.eq.retain(|(a, x, _)| !hit(a) && !hit(x));
         env.le.retain(|(x, a)| !hit(x) && !hit(a));
+        env.off.retain(|(x, a, _)| !hit(x) && !hit(a));
     }
 
     /// The variable of an array whose length cannot change behind the analysis's back.
@@ -305,8 +312,9 @@ impl Checks<'_> {
                     env.le.contains(&(y, a))
                         || env.eq.iter().any(|f| f.0 == a && f.1 == y && f.2 >= 0)
                 };
-                // `x + k` is below `a.len == x + c` when `k < c`
+                // `x + k` is below `a.len == x + c` when `k < c`, or after `x + k'` was, `k <= k'`
                 env.eq.iter().any(|f| f.0 == a && f.1 == x && f.2 > k)
+                    || env.off.iter().any(|f| f.0 == x && f.1 == a && f.2 >= k)
                     || k <= 0
                         && (env.lt.contains(&(x, Bound::Len(a)))
                             || env
@@ -337,6 +345,27 @@ impl Checks<'_> {
         self.changed = true;
     }
 
+    /// Indexing array `a` with `i` passed its check (with `i` not negative): `i < a.len`
+    /// holds from here on, until either changes.
+    fn learn_index(&self, st: &mut State, a: VarRef, i: &Expr) {
+        let Some(env) = st else { return };
+        let Some((x, k)) = offset_var(&self.p.types, i) else {
+            return;
+        };
+        if !self.tracked(x) || has_dollar(i) {
+            return;
+        }
+        // `0 <= x + k < a.len <= int`'s largest
+        let r = self.get(env, x);
+        self.set(env, x, clamp(r, (-k, i64::MAX as i128 - 1 - k)));
+        if k >= 0 {
+            env.lt.insert((x, Bound::Len(a)));
+        }
+        if k >= 1 {
+            env.off.insert((x, a, k));
+        }
+    }
+
     fn get(&self, env: &Env, l: VarRef) -> Iv {
         let t = ty_iv(self.p.types.base(self.var_ty(l))).unwrap_or(ANY);
         env.iv.get(&l).map_or(t, |&r| clamp(r, t))
@@ -361,6 +390,7 @@ impl Checks<'_> {
         env.alen.remove(&v);
         env.eq.retain(|(a, x, _)| *a != v && *x != v);
         env.le.retain(|(x, a)| *x != v && *a != v);
+        env.off.retain(|(x, a, _)| *x != v && *a != v);
     }
 
     /// `v` was assigned `e`, whose value is in `r`: `before` is the state once `e` was
@@ -672,7 +702,7 @@ impl Checks<'_> {
         &mut self,
         pl: &mut Place,
         ris: &mut impl Iterator<Item = Option<Iv>>,
-        st: &State,
+        st: &mut State,
     ) {
         match pl {
             Place::Var(_) => {}
@@ -693,6 +723,9 @@ impl Checks<'_> {
                 }
                 // the flag drops the upper bound check; the lower one goes with the sign
                 self.non_negative(i);
+                if self.len_var(&Expr::new(EK::Var(v), self.var_ty(v), i.span)).is_some() {
+                    self.learn_index(st, v, i);
+                }
             }
         }
     }
@@ -913,6 +946,10 @@ impl Checks<'_> {
                 let dollar = has_dollar(i);
                 let ri = self.expr(i, st);
                 if dollar || ri.0 < 0 {
+                    // a negative index fails the check too
+                    if !dollar && let Some(a) = self.len_var(b) {
+                        self.learn_index(st, a, i);
+                    }
                     return (t, false);
                 }
                 let base = match b.kind {
@@ -925,6 +962,9 @@ impl Checks<'_> {
                 };
                 if !safe {
                     self.non_negative(i);
+                }
+                if let Some(a) = self.len_var(b) {
+                    self.learn_index(st, a, i);
                 }
                 (t, safe)
             }
