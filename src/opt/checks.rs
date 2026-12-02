@@ -31,7 +31,7 @@ use crate::ast::{BinOp, UnOp};
 use crate::tir::*;
 use crate::types::{BOOL, BYTE, INT, TyKind, UINT};
 
-use super::util::Writes;
+use super::util::{self, Writes};
 
 type Iv = (i128, i128);
 
@@ -57,6 +57,23 @@ struct Env {
     off: HashSet<(VarRef, VarRef, i128)>,
 }
 
+impl Env {
+    /// Keep only facts whose referenced variables all satisfy `keep`.
+    fn retain_vars(&mut self, mut keep: impl FnMut(&VarRef) -> bool) {
+        self.iv.retain(|v, _| keep(v));
+        self.lt.retain(|(x, b)| {
+            keep(x)
+                && match b {
+                    Bound::Var(y) | Bound::Len(y) => keep(y),
+                }
+        });
+        self.alen.retain(|a, _| keep(a));
+        self.eq.retain(|(a, x, _)| keep(a) && keep(x));
+        self.le.retain(|(x, a)| keep(x) && keep(a));
+        self.off.retain(|(x, a, _)| keep(x) && keep(a));
+    }
+}
+
 /// What is known at a point: `None` where it cannot be reached.
 type State = Option<Env>;
 
@@ -67,14 +84,13 @@ pub fn run(p: &mut Program) -> bool {
     for s in &p.funcs[p.main].body.stmts {
         if let SK::Let(Some(v @ VarRef::Global(g)), e) = &s.kind
             && !p.globals[*g].mutable
-            && let Some(n) = literal_len(e)
+            && let Some(n) = util::array_lit_len(e)
         {
             global_lens.insert(*v, n);
         }
     }
     // spawned tasks may change globals at any time
-    let mut spawns = false;
-    crate::check::flow::visit_program(p, &mut |e| spawns |= matches!(e.kind, EK::Async(..)));
+    let spawns = p.has_async();
     let gwrites = crate::eval::global_writes(p);
     for f in 0..p.funcs.len() {
         let mut body = std::mem::take(&mut p.funcs[f].body);
@@ -154,9 +170,10 @@ fn join_into(slot: &mut State, s: State) {
 
 /// `next` widened against `prev`: bounds that are still moving go to the type's limits.
 fn widen(prev: &State, next: State) -> State {
-    let (Some(prev), Some(mut next)) = (prev, next.clone()) else {
+    let Some(prev) = prev else {
         return next;
     };
+    let mut next = next?;
     next.iv.retain(|k, r| match prev.iv.get(k) {
         Some(p) => {
             if r.0 < p.0 || r.1 > p.1 {
@@ -215,15 +232,6 @@ fn offset_var(ts: &crate::types::Types, e: &Expr) -> Option<(VarRef, i128)> {
     }
 }
 
-/// The length of an array literal.
-fn literal_len(e: &Expr) -> Option<i128> {
-    match &e.kind {
-        EK::Array(xs) => Some(xs.len() as i128),
-        EK::Retype(x) => literal_len(x),
-        _ => None,
-    }
-}
-
 struct Checks<'a> {
     p: &'a Program,
     locals: &'a [Local],
@@ -256,7 +264,10 @@ impl Checks<'_> {
             VarRef::Local(l) => self.locals[l].unshared(),
             VarRef::Global(g) => {
                 (self.globals || !self.p.globals[g].mutable)
-                    && !matches!(self.p.types.kind(self.p.globals[g].ty), TyKind::Mutex(_))
+                    && !matches!(
+                        self.p.types.kind(self.p.types.base(self.p.globals[g].ty)),
+                        TyKind::Mutex(_)
+                    )
             }
         }
     }
@@ -272,33 +283,25 @@ impl Checks<'_> {
             Some(Callee::Direct(f)) => self.gwrites[*f].as_ref(),
             _ => None,
         };
-        let hit = |v: &VarRef| match (v, which) {
-            (VarRef::Global(g), Some(w)) => w.contains(g),
-            (VarRef::Global(g), None) => self.p.globals[*g].mutable,
-            (VarRef::Local(_), _) => false,
-        };
-        env.iv.retain(|v, _| !hit(v));
-        env.lt.retain(|(x, b)| {
-            !hit(x)
-                && match b {
-                    Bound::Var(y) | Bound::Len(y) => !hit(y),
-                }
+        env.retain_vars(|v| match (v, which) {
+            (VarRef::Global(g), Some(w)) => !w.contains(g),
+            (VarRef::Global(g), None) => !self.p.globals[*g].mutable,
+            (VarRef::Local(_), _) => true,
         });
-        env.alen.retain(|a, _| !hit(a));
-        env.eq.retain(|(a, x, _)| !hit(a) && !hit(x));
-        env.le.retain(|(x, a)| !hit(x) && !hit(a));
-        env.off.retain(|(x, a, _)| !hit(x) && !hit(a));
+    }
+
+    fn is_stable_array(&self, v: VarRef) -> bool {
+        self.stable(v)
+            && matches!(
+                self.p.types.kind(self.p.types.base(self.var_ty(v))),
+                TyKind::Array(_) | TyKind::Fixed(..)
+            )
     }
 
     /// The variable of an array whose length cannot change behind the analysis's back.
     fn len_var(&self, e: &Expr) -> Option<VarRef> {
         let EK::Var(v) = e.kind else { return None };
-        let ok = self.stable(v);
-        let arr = matches!(
-            self.p.types.kind(self.p.types.base(e.ty)),
-            TyKind::Array(_) | TyKind::Fixed(..)
-        );
-        (ok && arr).then_some(v)
+        self.is_stable_array(v).then_some(v)
     }
 
     /// Whether index `i` (in `ri`, not negative) is below the length of an array of type
@@ -384,7 +387,7 @@ impl Checks<'_> {
         let Some((x, k)) = offset_var(&self.p.types, i) else {
             return;
         };
-        if !self.tracked(x) || has_dollar(i) {
+        if !self.tracked(x) || util::has_dollar(i) {
             return;
         }
         // `0 <= x + k < a.len <= int`'s largest
@@ -415,14 +418,9 @@ impl Checks<'_> {
 
     /// Forget everything about `v`, which is about to change.
     fn kill(&self, st: &mut State, v: VarRef) {
-        let Some(env) = st else { return };
-        env.iv.remove(&v);
-        env.lt
-            .retain(|(x, b)| *x != v && *b != Bound::Var(v) && *b != Bound::Len(v));
-        env.alen.remove(&v);
-        env.eq.retain(|(a, x, _)| *a != v && *x != v);
-        env.le.retain(|(x, a)| *x != v && *a != v);
-        env.off.retain(|(x, a, _)| *x != v && *a != v);
+        if let Some(env) = st {
+            env.retain_vars(|x| *x != v);
+        }
     }
 
     /// `v` was assigned `e`, whose value is in `r`: `before` is the state once `e` was
@@ -478,7 +476,7 @@ impl Checks<'_> {
         }
         if arr
             && shift.is_none()
-            && let Some(n) = literal_len(e)
+            && let Some(n) = util::array_lit_len(e)
         {
             env.alen.insert(v, n);
         }
@@ -520,7 +518,7 @@ impl Checks<'_> {
                 if let Some(VarRef::Local(l)) = v
                     && !self.locals[*l].mutable
                     && self.locals[*l].unshared()
-                    && let Some(n) = literal_len(e)
+                    && let Some(n) = util::array_lit_len(e)
                 {
                     self.lens.insert(VarRef::Local(*l), n);
                 }
@@ -541,31 +539,19 @@ impl Checks<'_> {
                     self.kill(st, v);
                 }
             }
-            SK::Assign(..) => {
-                let whole = match &s.kind {
-                    SK::Assign(Place::Var(v), _) => Some(*v),
-                    _ => None,
-                };
-                let mut rs = vec![];
-                if let SK::Assign(place, e) = &mut s.kind {
-                    let mut ris = vec![];
-                    self.place(place, st, &mut ris);
-                    rs.push(self.expr(e, st));
-                    // the store happens once the value is evaluated
-                    self.mark_stores(place, &mut ris.into_iter(), st);
-                }
-                if let Some(v) = whole {
+            SK::Assign(place, e) => {
+                // the assigned value runs before the place's indices
+                let r = self.expr(e, st);
+                self.place(place, st);
+                if let Place::Var(v) = *place {
                     let before = st.clone();
                     self.kill(st, v);
-                    let r = rs.last().copied().unwrap_or(ANY);
                     if let Some(env) = st.as_mut()
                         && self.tracked(v)
                     {
                         self.set(env, v, r);
                     }
-                    if let SK::Assign(_, e) = &s.kind {
-                        self.assign_len(&before, st, v, e, r);
-                    }
+                    self.assign_len(&before, st, v, e, r);
                 }
             }
             SK::Expr(e) => {
@@ -716,35 +702,18 @@ impl Checks<'_> {
         }
     }
 
-    /// Analyse the indices of `pl` in evaluation order, collecting their intervals.
-    fn place(&mut self, pl: &mut Place, st: &mut State, ris: &mut Vec<Option<Iv>>) {
+    /// Analyse the indices of `pl` in evaluation order, marking stores whose index is proven in
+    /// bounds and widening non-negative `int` indices to `uint`.
+    fn place(&mut self, pl: &mut Place, st: &mut State) {
         match pl {
             Place::Var(_) => {}
-            Place::Field(b, _) | Place::TupleIndex(b, _) => self.place(b, st, ris),
-            Place::Index(b, i, _) => {
-                self.place(b, st, ris);
-                let r = self.expr(i, st);
-                ris.push((!has_dollar(i) && r.0 >= 0).then_some(r));
-            }
-        }
-    }
-
-    /// Mark the element stores of `pl` whose index (in `ris`, from `place`) is proven in
-    /// bounds in `st`, and write the others' indices that are not negative as `uint`s.
-    fn mark_stores(
-        &mut self,
-        pl: &mut Place,
-        ris: &mut impl Iterator<Item = Option<Iv>>,
-        st: &mut State,
-    ) {
-        match pl {
-            Place::Var(_) => {}
-            Place::Field(b, _) | Place::TupleIndex(b, _) => self.mark_stores(b, ris, st),
+            Place::Field(b, _) | Place::TupleIndex(b, _) => self.place(b, st),
             Place::Index(b, i, flag) => {
-                self.mark_stores(b, ris, st);
-                let Some(ri) = ris.next().flatten() else {
+                self.place(b, st);
+                let ri = self.expr(i, st);
+                if util::has_dollar(i) || ri.0 < 0 {
                     return;
-                };
+                }
                 // only a variable's type is known here
                 let Place::Var(v) = **b else { return };
                 let Some(safe) = self.in_bounds(self.var_ty(v), Some(v), i, ri, st) else {
@@ -756,10 +725,7 @@ impl Checks<'_> {
                 }
                 // the flag drops the upper bound check; the lower one goes with the sign
                 self.non_negative(i);
-                if self
-                    .len_var(&Expr::new(EK::Var(v), self.var_ty(v), i.span))
-                    .is_some()
-                {
+                if self.is_stable_array(v) {
                     self.learn_index(st, v, i);
                 }
             }
@@ -796,7 +762,7 @@ impl Checks<'_> {
                 op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
                 a,
                 b,
-            ) if ty_iv(self.p.types.base(a.ty)).is_some() && a.ty != BOOL => {
+            ) if ty_iv(self.p.types.base(a.ty)).is_some() && self.p.types.base(a.ty) != BOOL => {
                 let op = *op;
                 let mut st = st;
                 let ra = self.expr(a, &mut st);
@@ -825,7 +791,7 @@ impl Checks<'_> {
                 BinOp::Ge => (rx.0.max(ry.0), rx.1),
                 BinOp::Eq => (rx.0.max(ry.0), rx.1.min(ry.1)),
                 BinOp::Ne if ry.0 == ry.1 && rx.0 == ry.0 => (rx.0 + 1, rx.1),
-                BinOp::Ne if ry.0 == ry.1 && rx.1 == ry.0 => (rx.0, rx.1 - 1),
+                BinOp::Ne if ry.0 == ry.1 && rx.1 == ry.1 => (rx.0, rx.1 - 1),
                 _ => rx,
             }
         };
@@ -989,7 +955,7 @@ impl Checks<'_> {
             }
             EK::Index(b, i) => {
                 self.expr(b, st);
-                let dollar = has_dollar(i);
+                let dollar = util::has_dollar(i);
                 let ri = self.expr(i, st);
                 if dollar || ri.0 < 0 {
                     // a negative index fails the check too
@@ -1091,11 +1057,7 @@ impl Checks<'_> {
                         pt.for_each_expr_mut(&mut |x| {
                             self.expr(x, &mut s);
                         });
-                        let mut bound = HashSet::new();
-                        binds(pt, &mut bound);
-                        for l in bound {
-                            self.kill(&mut s, VarRef::Local(l));
-                        }
+                        pt.for_each_bind(&mut |l| self.kill(&mut s, VarRef::Local(l)));
                         join_into(&mut hit, s.clone());
                         miss = s;
                     }
@@ -1108,24 +1070,6 @@ impl Checks<'_> {
         let br = self.breaks.remove(&id).flatten();
         *st = join(out, br);
     }
-}
-
-fn binds(p: &Pat, out: &mut HashSet<LocalId>) {
-    match p {
-        Pat::Bind(l) => {
-            out.insert(*l);
-        }
-        Pat::Tuple(ps) | Pat::Struct(ps) | Pat::Array(ps) | Pat::Variant(_, ps) => {
-            ps.iter().for_each(|p| binds(p, out));
-        }
-        _ => {}
-    }
-}
-
-fn has_dollar(e: &Expr) -> bool {
-    let mut found = false;
-    crate::check::flow::visit_expr(e, &mut |x| found |= matches!(x.kind, EK::Dollar));
-    found
 }
 
 fn negate(op: BinOp) -> BinOp {

@@ -12,6 +12,89 @@
 use crate::diag::Span;
 use crate::lexer::is_ident_byte;
 
+/// A builtin function (`@name`).
+pub(super) struct Builtin {
+    pub name: &'static str,
+    pub params: &'static [&'static str],
+    /// the return type, empty for none
+    pub ret: &'static str,
+    pub doc: &'static str,
+}
+
+impl Builtin {
+    pub fn sig(&self) -> crate::check::index::Sig {
+        crate::check::index::Sig {
+            type_params: vec![],
+            params: (self.params.iter())
+                .map(|p| (None, p.to_string()))
+                .collect(),
+            ret: crate::parser::parse_type_text(self.ret),
+        }
+    }
+
+    /// `fn @as(type T, value) T`
+    pub fn label(&self) -> String {
+        self.sig().label(&format!("@{}", self.name)).0
+    }
+}
+
+pub(super) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "print",
+        params: &["..."],
+        ret: "",
+        doc: "Prints its arguments to standard output, without a trailing newline.",
+    },
+    Builtin {
+        name: "println",
+        params: &["..."],
+        ret: "",
+        doc: "Prints its arguments to standard output, followed by a newline.",
+    },
+    Builtin {
+        name: "eprint",
+        params: &["..."],
+        ret: "",
+        doc: "Prints its arguments to standard error, without a trailing newline.",
+    },
+    Builtin {
+        name: "eprintln",
+        params: &["..."],
+        ret: "",
+        doc: "Prints its arguments to standard error, followed by a newline.",
+    },
+    Builtin {
+        name: "as",
+        params: &["type T", "value"],
+        ret: "T",
+        doc: "Converts `value` to the type `T`. Conversions that can lose information throw at runtime.",
+    },
+    Builtin {
+        name: "args",
+        params: &[],
+        ret: "str[]",
+        doc: "The command-line arguments of the program, starting with the program name.",
+    },
+    Builtin {
+        name: "env",
+        params: &[],
+        ret: "[str]str",
+        doc: "The environment variables of the process.",
+    },
+    Builtin {
+        name: "target",
+        params: &[],
+        ret: "(str, str)",
+        doc: "The `(os, arch)` the program was compiled for, with Rust-style names such as `(\"macos\", \"aarch64\")`. Decided at compile time.",
+    },
+    Builtin {
+        name: "embed",
+        params: &["path"],
+        ret: "byte[]",
+        doc: "The contents of a file, read at compile time. The path is resolved like a relative import: `./`, `../` or `.../` (the project root).",
+    },
+];
+
 /// Short documentation for keywords, shown on hover.
 pub const KEYWORD_DOCS: &[(&str, &str)] = &[
     (

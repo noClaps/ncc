@@ -25,17 +25,17 @@ use crate::ast::visit::{Node, walk};
 use crate::ast::{self, ExprKind as E, StmtKind as S};
 use crate::check::index::DeclKind;
 use crate::diag::Span;
+use crate::lexer::Token;
+use crate::lint::UnusedKind;
 
-const UNUSED_IMPORT: &str = "unused-import";
 const UNREACHABLE_BRANCH: &str = "unreachable-branch";
 
 // ------------------------------------------------------------------ warnings
 
 /// Imports of a module whose alias is never used: (import span, alias name span, alias).
-fn unused_imports(text: &str, module: &ast::Module) -> Vec<(Span, Span, String)> {
-    let (toks, _) = crate::lexer::lex_all(text, 0, 0);
+fn unused_imports(toks: &[Token], module: &ast::Module) -> Vec<(Span, Span, String)> {
     let mut used = HashSet::new();
-    super::nav::qualifier_uses(&toks, &mut |n, _| {
+    super::nav::qualifier_uses(toks, &mut |n, _| {
         used.insert(n.to_string());
     });
     (module.imports())
@@ -282,8 +282,7 @@ fn default_value(types: &crate::types::Types, ty: crate::types::TyId) -> String 
         TyKind::Str => "\"\"".into(),
         TyKind::Char => "' '".into(),
         TyKind::Opt(_) => "none".into(),
-        TyKind::Array(_) => "[]".into(),
-        TyKind::Map(..) => "[:]".into(),
+        TyKind::Array(_) | TyKind::Map(..) => "[]".into(),
         _ => "_".into(),
     }
 }
@@ -298,6 +297,8 @@ impl Server {
         let insert = |at: Position, s: &str| TextEdit::new(Range::new(at, at), s.to_string());
         let module = self.module_of(&path, &text);
         let fresh = self.fresh(&uri);
+        let (toks, _, comments) = crate::lexer::lex_with_comments(&text, 0, 0);
+        let unused = unused_imports(&toks, &module);
 
         for d in &p.context.diagnostics {
             let code = diag_code(d);
@@ -314,6 +315,11 @@ impl Server {
                 pos_to_offset(&text, d.range.start),
                 pos_to_offset(&text, d.range.end),
             );
+            const UNUSED_VAR: &str = UnusedKind::Variable.code();
+            const UNUSED_PARAM: &str = UnusedKind::Parameter.code();
+            const UNUSED_FN: &str = UnusedKind::Function.code();
+            const UNUSED_TYPE: &str = UnusedKind::Type.code();
+            const UNUSED_IMP: &str = UnusedKind::Import.code();
             match code {
                 codes::IMMUTABLE => {
                     if let Some((a, r)) = self.lookup(&uri, d.range.start)
@@ -328,10 +334,10 @@ impl Server {
                     let edit = insert(d.range.start, "_ = ");
                     out.push(fix("Discard the value with `_ =`", edit, true));
                 }
-                "unused-variable" | "unused-parameter" | "unused-function" | "unused-type" => {
+                UNUSED_VAR | UNUSED_PARAM | UNUSED_FN | UNUSED_TYPE => {
                     let edit = insert(d.range.start, "_");
                     out.push(fix("Prefix the name with `_`", edit, true));
-                    if matches!(code, "unused-variable" | "unused-parameter") {
+                    if matches!(code, UNUSED_VAR | UNUSED_PARAM) {
                         let edit = TextEdit::new(d.range, "_".into());
                         out.push(fix("Rename to `_`", edit, false));
                     }
@@ -344,10 +350,10 @@ impl Server {
                     let edit = TextEdit::new(range(&text, s, e), String::new());
                     out.push(fix("Remove the unreachable branch", edit, true));
                 }
-                UNUSED_IMPORT => {
+                UNUSED_IMP => {
                     let off = s as u32;
-                    if let Some((span, ..)) = unused_imports(&text, &module)
-                        .into_iter()
+                    if let Some(&(span, ..)) = unused
+                        .iter()
                         .find(|(sp, ..)| sp.start <= off && off <= sp.end)
                     {
                         let edit = remove_import(&text, span);
@@ -361,7 +367,7 @@ impl Server {
                         && let Some(fid) = a.file_id(&path)
                     {
                         let mut cands: Vec<(usize, String)> =
-                            super::complete::visible_names(a, fid, s)
+                            super::context::visible_names(a, fid, s)
                                 .into_iter()
                                 .chain(a.imports.keys().cloned())
                                 .filter(|n| n != name)
@@ -467,7 +473,6 @@ impl Server {
         }
 
         // remove every unused import
-        let unused = unused_imports(&text, &module);
         if !unused.is_empty() {
             let mut edits: Vec<TextEdit> = Vec::new();
             for (span, ..) in &unused {
@@ -509,7 +514,7 @@ impl Server {
             out.extend(inline_variable(a, fid, &module, ftext, s, &uri));
             out.extend(match_on_value(a, fid, &module, ftext, s, &uri));
         }
-        out.extend(self.more_actions(&p, &module, &text));
+        out.extend(self.more_actions(&p, &module, &text, &toks, &comments));
         Some(out)
     }
 }
@@ -638,7 +643,7 @@ fn extract_variable(
     {
         return None;
     }
-    let taken: HashSet<String> = super::complete::visible_names(a, fid, s as usize)
+    let taken: HashSet<String> = super::context::visible_names(a, fid, s as usize)
         .into_iter()
         .collect();
     let mut name = "value".to_string();
@@ -681,7 +686,7 @@ fn generate_function(
         }
         _ => None,
     })?;
-    let visible = super::complete::visible(a, fid, at as usize);
+    let visible = super::context::visible(a, fid, at as usize);
     let mut params = Vec::new();
     let mut used = HashSet::new();
     for (i, arg) in args.iter().enumerate() {
@@ -850,8 +855,10 @@ mod tests {
 
     #[test]
     fn finds_unused_imports() {
-        let unused_imports =
-            |src: &str| super::unused_imports(src, &crate::parser::parse_module_recover(src, 0).0);
+        let unused_imports = |src: &str| {
+            let (toks, _) = crate::lexer::lex_all(src, 0, 0);
+            super::unused_imports(&toks, &crate::parser::parse_module_recover(src, 0).0)
+        };
         let src = "import {\n  \"./a\" as a\n  \"./b\" as b\n}\nb.f()\n";
         let u = unused_imports(src);
         assert_eq!(u.len(), 1);

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use lsp_types::*;
 use serde::Deserialize;
 
-use super::{Server, line_end, offset_to_pos, path_to_uri, pos_to_offset, range, uri_to_path};
+use super::{Server, line_end, path_to_uri, pos_to_offset, range, uri_to_path};
 use crate::ast::visit::{Node, walk};
 use crate::ast::{self, ExprKind as E};
 use crate::lexer::Tok;
@@ -223,7 +223,7 @@ fn ssr_file(text: &str, pat: &[PTok], tmpl: &str) -> Vec<(usize, usize, String)>
 impl Server {
     pub(super) fn ssr(&self, p: SsrParams) -> Result<WorkspaceEdit, String> {
         let (pat, tmpl) = parse_rule(&p.query)?;
-        let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+        let mut changes = Vec::new();
         if !p.parse_only {
             let mut files: Vec<PathBuf> = self
                 .analyses
@@ -242,14 +242,11 @@ impl Server {
                     .map(|(s, e, t)| TextEdit::new(range(&text, s, e), t))
                     .collect();
                 if !edits.is_empty() {
-                    changes.insert(path_to_uri(&f), edits);
+                    changes.push((path_to_uri(&f), edits));
                 }
             }
         }
-        Ok(WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        })
+        Ok(super::workspace_edit(changes))
     }
 
     /// Join each range's lines (or the line with the next one, for an empty range): the
@@ -298,10 +295,7 @@ impl Server {
                     " "
                 };
                 edits.push(TextEdit::new(
-                    Range::new(
-                        offset_to_pos(&text, del_start),
-                        offset_to_pos(&text, del_end),
-                    ),
+                    range(&text, del_start, del_end),
                     sep.to_string(),
                 ));
                 i = nl + 1;

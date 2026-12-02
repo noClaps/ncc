@@ -132,11 +132,6 @@ pub fn lex(src: &str, file: u32, base: usize) -> Result<Vec<Token>> {
     errors.into_iter().next().map_or(Ok(toks), Err)
 }
 
-/// Byte ranges of all `//` comments in the source (for the formatter).
-pub fn comments(src: &str) -> Vec<(usize, usize)> {
-    lex_with_comments(src, 0, 0).2
-}
-
 /// Tokenize everything, recovering from errors by skipping the offending character.
 pub fn lex_all(src: &str, file: u32, base: usize) -> (Vec<Token>, Vec<Diag>) {
     let (toks, errors, _) = lex_with_comments(src, file, base);

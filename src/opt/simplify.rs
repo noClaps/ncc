@@ -120,12 +120,7 @@ impl Simplify<'_> {
         let n = body.stmts.len();
         let last_break =
             matches!(body.stmts.last().map(|s| &s.kind), Some(SK::Break(j, _)) if *j == id);
-        let prefix_jumps = util::jumps_to(
-            &Block {
-                stmts: body.stmts[..n - usize::from(last_break)].to_vec(),
-            },
-            id,
-        );
+        let prefix_jumps = util::jumps_to(&body.stmts[..n - usize::from(last_break)], id);
         if prefix_jumps {
             out.push(s);
             return;
@@ -211,26 +206,16 @@ impl Simplify<'_> {
         let mut found = None;
         for e in s.own_exprs_mut() {
             match self.find(e, &mut before, top) {
-                Find::Found(x) => {
-                    found = Some(x);
+                Find::Found(l, x) => {
+                    found = Some((l, x));
                     break;
                 }
                 Find::Stop => break,
                 Find::Continue => {}
             }
         }
-        let x = found?;
-        let l = self.locals.len();
-        self.locals.push(Local {
-            name: "r".into(),
-            ty: x.ty,
-            mutable: false,
-            kind: LocalKind::Normal,
-            boxed: false,
-        });
+        let (l, x) = found?;
         self.changed = true;
-        // the `if` was replaced by a read of the new local
-        replace_placeholder(s, l);
         Some(Stmt {
             kind: SK::Let(Some(VarRef::Local(l)), x),
             span,
@@ -259,8 +244,9 @@ impl Simplify<'_> {
                 return Find::Stop;
             }
             let ty = e.ty;
-            let x = std::mem::replace(e, Expr::new(EK::Var(PLACEHOLDER), ty, e.span));
-            return Find::Found(x);
+            let l = util::fresh_local(self.locals, "r", ty, false);
+            let x = std::mem::replace(e, Expr::new(EK::Var(VarRef::Local(l)), ty, e.span));
+            return Find::Found(l, x);
         }
         let kids: Vec<&mut Expr> = match &mut e.kind {
             EK::Unary(_, a)
@@ -302,7 +288,7 @@ impl Simplify<'_> {
     /// `e` has been evaluated without a block `if` found in it: continue past it if it has no
     /// effect, recording what it reads.
     fn settle(&self, e: &Expr, before: &mut HashSet<VarRef>) -> Find {
-        if !pure(self.p, e) || has_dollar(e) {
+        if !pure(self.p, e) || util::has_dollar(e) {
             return Find::Stop;
         }
         util::reads(e, before);
@@ -358,39 +344,16 @@ impl Simplify<'_> {
 }
 
 enum Find {
-    Found(Expr),
+    Found(LocalId, Expr),
     Stop,
     Continue,
-}
-
-/// Stands for the hoisted `if` until the new local is known.
-const PLACEHOLDER: VarRef = VarRef::Local(usize::MAX);
-
-fn replace_placeholder(s: &mut Stmt, l: LocalId) {
-    let to = Expr::new(EK::Var(VarRef::Local(l)), VOID, s.span);
-    for e in s.own_exprs_mut() {
-        fix(e, &to);
-    }
-    fn fix(e: &mut Expr, to: &Expr) {
-        if matches!(e.kind, EK::Var(v) if v == PLACEHOLDER) {
-            e.kind = to.kind.clone();
-            return;
-        }
-        e.for_each_child_mut(&mut |c| fix(c, to));
-    }
-}
-
-fn has_dollar(e: &Expr) -> bool {
-    let mut found = false;
-    crate::check::flow::visit_expr(e, &mut |x| found |= matches!(x.kind, EK::Dollar));
-    found
 }
 
 /// Whether a `break` to `id` occurs inside the blocks of `e`.
 fn breaks_inside(e: &Expr, id: JumpId) -> bool {
     let mut found = false;
     for b in crate::check::flow::nested_blocks(e) {
-        found |= util::jumps_to(b, id);
+        found |= util::jumps_to(&b.stmts, id);
     }
     let mut inner = false;
     e.for_each_child(&mut |c| inner |= breaks_inside(c, id));

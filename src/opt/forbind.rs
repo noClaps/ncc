@@ -45,18 +45,20 @@ fn block(p: &Program, locals: &mut Vec<Local>, b: &mut Block) -> bool {
                 VarRef::Global(_) => true,
             });
             if !vars.iter().any(|v| w.vars.contains(v)) && !(shared && w.calls) {
-                locals.push(Local {
-                    name: "elem".into(),
-                    ty: iter.ty,
-                    mutable: false,
-                    kind: LocalKind::Normal,
-                    boxed: false,
-                });
-                let l = locals.len() - 1;
+                let l = util::fresh_local(locals, "elem", iter.ty, false);
                 let to = Expr::new(EK::Var(VarRef::Local(l)), iter.ty, iter.span);
                 let init = std::mem::replace(iter, to.clone());
                 for st in &mut body.stmts {
-                    replace_stmt(st, &init, &to);
+                    util::rewrite_exprs_stmt(st, &mut |e| {
+                        if same(e, &init) {
+                            let span = e.span;
+                            *e = to.clone();
+                            e.span = span;
+                            false
+                        } else {
+                            true
+                        }
+                    });
                 }
                 out.push(Stmt {
                     kind: SK::Let(Some(VarRef::Local(l)), init),
@@ -150,51 +152,4 @@ fn mentions(b: &Block, e: &Expr) -> bool {
         crate::check::flow::visit_stmt(s, &mut |x| found |= same(x, e));
     }
     found
-}
-
-fn replace_stmt(s: &mut Stmt, from: &Expr, to: &Expr) {
-    for e in s.own_exprs_mut() {
-        replace(e, from, to);
-    }
-    if let SK::Assign(pl, _) = &mut s.kind {
-        replace_place(pl, from, to);
-    }
-    if let Some(b) = s.body_mut() {
-        for s in &mut b.stmts {
-            replace_stmt(s, from, to);
-        }
-    }
-}
-
-fn replace_place(pl: &mut Place, from: &Expr, to: &Expr) {
-    match pl {
-        Place::Var(_) => {}
-        Place::Field(b, _) | Place::TupleIndex(b, _) => replace_place(b, from, to),
-        Place::Index(b, i, _) => {
-            replace(i, from, to);
-            replace_place(b, from, to);
-        }
-    }
-}
-
-fn replace(e: &mut Expr, from: &Expr, to: &Expr) {
-    if same(e, from) {
-        let span = e.span;
-        *e = to.clone();
-        e.span = span;
-        return;
-    }
-    e.for_each_child_mut(&mut |c| replace(c, from, to));
-    if let EK::If(i) = &mut e.kind {
-        for arm in &mut i.arms {
-            for pt in &mut arm.patterns {
-                pt.for_each_expr_mut(&mut |x| replace(x, from, to));
-            }
-        }
-    }
-    for b in crate::check::flow::nested_blocks_mut(e) {
-        for s in &mut b.stmts {
-            replace_stmt(s, from, to);
-        }
-    }
 }

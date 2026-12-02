@@ -1,4 +1,4 @@
-//! More code actions (modelled on Gleam's and rust-analyzer's) and exit-point highlights.
+//! More code actions (modelled on Gleam's and rust-analyzer's).
 //!
 //! Quick fixes: generate a missing type, create a missing module, make an item public, fill the
 //! missing fields of a struct pattern.
@@ -18,11 +18,9 @@ use super::{
     Analysis, Server, edit_action, insert_at, line_end, line_start, path_to_uri, pos_to_offset,
     range, span_range, uri_to_path,
 };
-use crate::ast::visit::{Node, walk};
 use crate::ast::{self, ExprKind as E, StmtKind as S};
 use crate::check::index::{DeclKind, SymDecl};
-use crate::lexer::Tok;
-use crate::lexer::is_ident_byte;
+use crate::lexer::{Tok, Token, is_ident_byte};
 
 /// The extent (start, end) of the top-level item containing `off`.
 pub(super) fn item_extent(module: &ast::Module, off: u32) -> Option<(u32, u32)> {
@@ -53,6 +51,8 @@ impl Server {
         p: &CodeActionParams,
         module: &ast::Module,
         text: &str,
+        toks: &[Token],
+        comments: &[(usize, usize)],
     ) -> Vec<CodeActionOrCommand> {
         let uri = &p.text_document.uri;
         let mut out = Vec::new();
@@ -63,9 +63,9 @@ impl Server {
             pos_to_offset(text, p.range.start),
             pos_to_offset(text, p.range.end),
         );
-        out.extend(convert_comment(uri, text, s));
-        out.extend(convert_int(uri, text, s, e));
-        out.extend(interpolate(uri, text, s, e));
+        out.extend(convert_comment(uri, text, comments, s));
+        out.extend(convert_int(uri, text, toks, s, e));
+        out.extend(interpolate(uri, text, toks, s, e));
         if let Some((a, fid, ftext)) = self.fresh(uri)
             && ftext == text
         {
@@ -183,8 +183,12 @@ impl Server {
 }
 
 /// `//` <-> `///` for the run of comment lines at the cursor.
-fn convert_comment(uri: &Uri, text: &str, off: usize) -> Option<CodeActionOrCommand> {
-    let comments = crate::lexer::comments(text);
+fn convert_comment(
+    uri: &Uri,
+    text: &str,
+    comments: &[(usize, usize)],
+    off: usize,
+) -> Option<CodeActionOrCommand> {
     let i = comments.iter().position(|&(s, e)| s <= off && off <= e)?;
     let is_doc = |k: usize| text[comments[k].0..].starts_with("///");
     // only whole-line comments
@@ -223,8 +227,13 @@ fn convert_comment(uri: &Uri, text: &str, off: usize) -> Option<CodeActionOrComm
 }
 
 /// Rewrite the integer literal at the cursor in the other bases.
-fn convert_int(uri: &Uri, text: &str, s: usize, e: usize) -> Vec<CodeActionOrCommand> {
-    let (toks, _) = crate::lexer::lex_all(text, 0, 0);
+fn convert_int(
+    uri: &Uri,
+    text: &str,
+    toks: &[Token],
+    s: usize,
+    e: usize,
+) -> Vec<CodeActionOrCommand> {
     let Some((v, unsigned, ts, te)) = toks.iter().find_map(|t| match t.tok {
         Tok::Int(v, u) if t.span.start as usize <= s && e <= t.span.end as usize => {
             Some((v, u, t.span.start as usize, t.span.end as usize))
@@ -251,7 +260,13 @@ fn convert_int(uri: &Uri, text: &str, s: usize, e: usize) -> Vec<CodeActionOrCom
 }
 
 /// Turn the selected text inside a string literal into an interpolation: `"a b"` -> `"a {b}"`.
-fn interpolate(uri: &Uri, text: &str, s: usize, e: usize) -> Option<CodeActionOrCommand> {
+fn interpolate(
+    uri: &Uri,
+    text: &str,
+    toks: &[Token],
+    s: usize,
+    e: usize,
+) -> Option<CodeActionOrCommand> {
     if s >= e {
         return None;
     }
@@ -259,7 +274,6 @@ fn interpolate(uri: &Uri, text: &str, s: usize, e: usize) -> Option<CodeActionOr
     if sel.contains(['"', '{', '}', '\n']) || sel.trim().is_empty() {
         return None;
     }
-    let (toks, _) = crate::lexer::lex_all(text, 0, 0);
     let parts = toks.iter().find_map(|t| match &t.tok {
         Tok::Str(parts) if (t.span.start as usize) < s && e < t.span.end as usize => Some(parts),
         _ => None,
@@ -414,66 +428,6 @@ pub(super) fn variant_pattern(prefix: &str, m: &str, arity: usize) -> String {
     }
 }
 
-// ------------------------------------------------------------------ exit points
-
-/// Ranges to highlight for a `fn`, `return`, `throw` or `try` keyword at `off`: the function's
-/// keyword and every way out of it (returns, throws, `try`s), as rust-analyzer does.
-pub fn exit_points(module: &ast::Module, text: &str, off: usize) -> Option<Vec<Range>> {
-    let (s, e) = super::word_at(text, off)?;
-    let word = &text[s..e];
-    if !matches!(word, "fn" | "return" | "throw" | "try") {
-        return None;
-    }
-    // every function: (keyword offset, body)
-    let mut fns: Vec<(usize, &ast::Block)> = Vec::new();
-    walk(module, &mut |n| {
-        if let Node::Fn(sig, body) = n {
-            // a declaration's span is its name; a literal's, its keyword
-            let at = sig.span.start as usize;
-            let kw = match sig.name.as_str() {
-                "" => at,
-                _ => text[..at].rfind("fn").unwrap_or(0),
-            };
-            fns.push((kw, body));
-        }
-    });
-    // the function the keyword belongs to: the one it opens, or the innermost around it
-    let (kw, body) = if word == "fn" {
-        *fns.iter().find(|(k, _)| *k == s)?
-    } else {
-        *fns.iter()
-            .filter(|(_, b)| b.span.start as usize <= s && s < b.span.end as usize)
-            .max_by_key(|(_, b)| b.span.start)?
-    };
-    let nested: Vec<(u32, u32)> = fns
-        .iter()
-        .filter(|(k, b)| *k != kw && body.span.start < b.span.start && b.span.end <= body.span.end)
-        .map(|(_, b)| (b.span.start, b.span.end))
-        .collect();
-    let inside_nested = |p: u32| nested.iter().any(|&(a, b)| a <= p && p < b);
-    let mut out = vec![range(text, kw, kw + 2)];
-    let mut push_kw = |p: u32, k: &str| {
-        if !inside_nested(p) && text[p as usize..].starts_with(k) {
-            out.push(range(text, p as usize, p as usize + k.len()));
-        }
-    };
-    let mut visit = |n: Node| match n {
-        Node::Stmt(st) => match &st.kind {
-            S::Return(_) => push_kw(st.span.start, "return"),
-            S::Throw(_) => push_kw(st.span.start, "throw"),
-            _ => {}
-        },
-        Node::Expr(x) => {
-            if let E::Try(_) = &x.kind {
-                push_kw(x.span.start, "try");
-            }
-        }
-        _ => {}
-    };
-    crate::ast::visit::block_spans(body, &mut visit);
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,15 +437,5 @@ mod tests {
         assert_eq!(int_in_base(255, 16, false), "0xFF");
         assert_eq!(int_in_base(5, 2, true), "0b101u");
         assert_eq!(int_in_base(8, 8, false), "0o10");
-    }
-
-    #[test]
-    fn exit_point_highlights() {
-        let src = "fn f(int x) int! {\n  fn g() int {\n    return 1\n  }\n  if {\n    x > 1 -> { throw \"no\" }\n    _ -> {}\n  }\n  return try h()\n}\n";
-        let m = crate::parser::parse_module_recover(src, 0).0;
-        let r = exit_points(&m, src, 0).unwrap();
-        let lines: Vec<u32> = r.iter().map(|r| r.start.line).collect();
-        // `fn`, `throw`, `return`, `try` -- not the nested function's `return`
-        assert_eq!(lines, [0, 5, 8, 8]);
     }
 }

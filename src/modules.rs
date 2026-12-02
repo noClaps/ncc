@@ -75,6 +75,24 @@ pub fn is_dependency(path: &Path) -> bool {
     })
 }
 
+/// Resolve a relative or project-rooted path (`./x`, `../x`, `.../x`) from `dir`, returning
+/// `None` if it has none of those prefixes or needs a project root that cannot be found.
+pub fn resolve_prefixed_path(
+    dir: &Path,
+    path: &str,
+    root: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(rel) = path.strip_prefix(".../") {
+        Some(root()?.join(rel))
+    } else if let Some(rel) = path.strip_prefix("./") {
+        Some(dir.join(rel))
+    } else if path.starts_with("../") {
+        Some(dir.join(path))
+    } else {
+        None
+    }
+}
+
 /// The file an import path names, from the importing file's directory: `./x` and `../x` are
 /// relative, `.../x` is from the project root, `std/x` and `libc/x` are from the NC home
 /// (see `nc_home`) and anything else is a dependency. `None` when the path needs the project root
@@ -84,15 +102,15 @@ pub fn import_file(
     path: &str,
     root: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    Some(if is_system_import(path) {
-        nc_home()?.join(format!("{path}.nc"))
-    } else if let Some(rel) = path.strip_prefix(".../") {
-        root()?.join(format!("{rel}.nc"))
-    } else if path.starts_with("./") || path.starts_with("../") {
-        dir.join(format!("{}.nc", path.strip_prefix("./").unwrap_or(path)))
+    let mut p = if is_system_import(path) {
+        nc_home()?.join(path)
+    } else if path.starts_with("./") || path.starts_with("../") || path.starts_with(".../") {
+        resolve_prefixed_path(dir, path, root)?
     } else {
-        root()?.join(".nc").join("deps").join(format!("{path}.nc"))
-    })
+        root()?.join(".nc").join("deps").join(path)
+    };
+    p.as_mut_os_string().push(".nc");
+    Some(p)
 }
 
 /// Parsed modules kept between loads (by the language server): a module is parsed again only

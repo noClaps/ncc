@@ -594,7 +594,11 @@ impl Checker {
                 let (p, ty) = self.check_place(base)?;
                 let def = self.types.struct_def(ty);
                 match def.and_then(|d| d.fields.iter().position(|(n, _)| n == name)) {
-                    Some(i) => Ok((Place::Field(Box::new(p), i), def.unwrap().fields[i].1)),
+                    Some(i) => {
+                        let ft = def.unwrap().fields[i].1;
+                        self.idx_field_ref(ty, i, e.span);
+                        Ok((Place::Field(Box::new(p), i), ft))
+                    }
                     None if name == "len" && def.is_none() => {
                         err(e.span, "`.len` cannot be assigned")
                     }

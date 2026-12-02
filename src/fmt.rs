@@ -28,11 +28,10 @@ const SIG_ID: usize = 1 << 40;
 
 /// Format NC source. Fails with the syntax errors if the source does not parse.
 pub fn format(src: &str) -> Result<String, Vec<Diag>> {
-    let (module, errors) = crate::parser::parse_module_recover(src, 0);
+    let (module, comments, errors) = crate::parser::parse_module_with_comments(src, 0);
     if !errors.is_empty() {
         return Err(errors);
     }
-    let comments = crate::lexer::comments(src);
     // print, then break the outermost one-line list of each line that is too long, until
     // every line fits or nothing more can be broken
     let mut force: HashSet<usize> = HashSet::new();
@@ -273,37 +272,28 @@ impl<'a> Printer<'a> {
         self.out.is_empty() || self.out.ends_with("{\n")
     }
 
-    /// `open`, then `entries` one per line at `indent`, each followed by the comments before it
-    /// and the comment at the end of its line, then the comments before `to` and `close`. The
-    /// source cursor starts at `from`. Blank lines before entries are kept as between
-    /// statements, except in a `list` (`Some(separator)` printed after each entry).
-    #[allow(clippy::too_many_arguments)]
-    fn lines(
-        &mut self,
-        open: &str,
-        entries: &[Entry<'_, 'a>],
-        indent: usize,
-        from: usize,
-        to: usize,
-        list: Option<&str>,
-        close: &str,
-    ) -> String {
+    /// `spec.open`, then `entries` one per line at `spec.indent`, each followed by the comments
+    /// before it and the comment at the end of its line, then the comments before `spec.to` and
+    /// `spec.close`. Blank lines before entries are kept as between statements, except in a list
+    /// (`spec.list` is `Some(separator)` printed after each entry).
+    fn lines(&mut self, entries: &[Entry<'_, 'a>], spec: LinesSpec<'_>) -> String {
         let saved = std::mem::take(&mut self.out);
-        self.out.push_str(open);
-        self.cursor = from;
+        self.out.push_str(spec.open);
+        self.cursor = spec.from;
         for (i, e) in entries.iter().enumerate() {
-            match list {
-                None => self.entry_start(e.start, indent, i == 0),
-                Some(_) => self.flush_comments(e.start, indent, i == 0),
+            match spec.list {
+                None => self.entry_start(e.start, spec.indent, i == 0),
+                Some(_) => self.flush_comments(e.start, spec.indent, i == 0),
             }
-            let text = (e.show)(self, indent);
-            let sep = list.unwrap_or_default();
-            self.out.push_str(&format!("{}{text}{sep}\n", ind(indent)));
+            let text = (e.show)(self, spec.indent);
+            let sep = spec.list.unwrap_or_default();
+            self.out
+                .push_str(&format!("{}{text}{sep}\n", ind(spec.indent)));
             self.cursor = e.end;
             self.trailing_comment(e.end);
         }
-        self.flush_comments(to, indent, false);
-        self.out.push_str(close);
+        self.flush_comments(spec.to, spec.indent, false);
+        self.out.push_str(spec.close);
         std::mem::replace(&mut self.out, saved)
     }
 
@@ -325,7 +315,17 @@ impl<'a> Printer<'a> {
                 Entry { start, end, show }
             })
             .collect();
-        self.out = self.lines("", &entries, 0, 0, usize::MAX, None, "");
+        self.out = self.lines(
+            &entries,
+            LinesSpec {
+                open: "",
+                close: "",
+                indent: 0,
+                from: 0,
+                to: usize::MAX,
+                list: None,
+            },
+        );
     }
 
     /// An item, or a block of imports.
@@ -346,7 +346,17 @@ impl<'a> Printer<'a> {
                     .map(|&im| entry(im.span, move |_, _| show(im)))
                     .collect();
                 let last = imports.last().unwrap().span.end as usize;
-                self.lines("import {\n", &entries, 1, self.cursor, last, Some(""), "}")
+                self.lines(
+                    &entries,
+                    LinesSpec {
+                        open: "import {\n",
+                        close: "}",
+                        indent: 1,
+                        from: self.cursor,
+                        to: last,
+                        list: Some(""),
+                    },
+                )
             }
             Item::Extern(e) => {
                 let head = format!("extern {} as {}", quote(&e.path), e.alias);
@@ -393,7 +403,17 @@ impl<'a> Printer<'a> {
         if members.is_empty() && !self.has_comment_in(open, span.end as usize) {
             return format!("{head} {{}}");
         }
-        let body = self.lines("{\n", &members, 1, open + 1, span.end as usize, None, "}");
+        let body = self.lines(
+            &members,
+            LinesSpec {
+                open: "{\n",
+                close: "}",
+                indent: 1,
+                from: open + 1,
+                to: span.end as usize,
+                list: None,
+            },
+        );
         format!("{head} {body}")
     }
 
@@ -415,7 +435,18 @@ impl<'a> Printer<'a> {
         let last = s.params.last().map_or(open + 1, |p| p.span.end as usize);
         let end = self.find_outside_comments(last, ')');
         let id = SIG_ID + s.span.start as usize;
-        let params = self.bracketed("()", entries, false, indent, open, end, Some(id), false);
+        let params = self.bracketed(
+            entries,
+            BracketSpec {
+                brackets: "()",
+                multi: false,
+                indent,
+                from: open,
+                end,
+                id: Some(id),
+                hug: false,
+            },
+        );
         let mut out = if named {
             format!(
                 "fn {}{}{params}",
@@ -457,7 +488,17 @@ impl<'a> Printer<'a> {
         // first comment
         let from = if stmts.is_empty() { be } else { bs + 1 };
         let close = format!("{}}}", ind(indent));
-        let out = self.lines("{\n", &stmts, indent + 1, from, be, None, &close);
+        let out = self.lines(
+            &stmts,
+            LinesSpec {
+                open: "{\n",
+                close: &close,
+                indent: indent + 1,
+                from,
+                to: be,
+                list: None,
+            },
+        );
         self.cursor = be;
         out
     }
@@ -563,31 +604,23 @@ impl<'a> Printer<'a> {
         items.join(", ")
     }
 
-    /// Bracketed list (`brackets` is the opening and closing character, the opening one the
-    /// first at or after source offset `from`, the closing one at `end`), one entry per line
-    /// if `multi` (the original spanned several lines) or the list holds comments of its own.
-    /// Line wrapping knows it by `id`, by default `end`; with `hug` (a lone bracketed argument)
-    /// the argument breaks instead of the list.
-    #[allow(clippy::too_many_arguments)]
-    fn bracketed(
-        &mut self,
-        brackets: &str,
-        entries: Vec<Entry<'_, 'a>>,
-        multi: bool,
-        indent: usize,
-        from: usize,
-        end: usize,
-        id: Option<usize>,
-        hug: bool,
-    ) -> String {
-        let (open, close) = brackets.split_at(1);
-        let start = self.find_outside_comments(from, brackets.chars().next().unwrap());
-        let id = id.unwrap_or(end);
-        let comments = self.list_has_comments(start, end, &entries);
-        let multi = ((multi || self.force.contains(&id)) && !entries.is_empty()) || comments;
+    /// Bracketed list (`spec.brackets` is the opening and closing character, the opening one the
+    /// first at or after source offset `spec.from`, the closing one at `spec.end`), one entry per
+    /// line if `spec.multi` (the original spanned several lines) or the list holds comments of its
+    /// own. Line wrapping knows it by `spec.id`, by default `spec.end`; with `spec.hug` (a lone
+    /// bracketed argument) the argument breaks instead of the list.
+    fn bracketed(&mut self, entries: Vec<Entry<'_, 'a>>, spec: BracketSpec) -> String {
+        let (open, close) = spec.brackets.split_at(1);
+        let start = self.find_outside_comments(spec.from, spec.brackets.chars().next().unwrap());
+        let id = spec.id.unwrap_or(spec.end);
+        let comments = self.list_has_comments(start, spec.end, &entries);
+        let multi = ((spec.multi || self.force.contains(&id)) && !entries.is_empty()) || comments;
         if !multi {
-            let items: Vec<String> = entries.iter().map(|e| (e.show)(self, indent)).collect();
-            let mark = if entries.is_empty() || hug {
+            let items: Vec<String> = entries
+                .iter()
+                .map(|e| (e.show)(self, spec.indent))
+                .collect();
+            let mark = if entries.is_empty() || spec.hug {
                 String::new()
             } else {
                 format!("{MARK_START}{id}{MARK_END}")
@@ -596,9 +629,23 @@ impl<'a> Printer<'a> {
         }
         // without entries, the cursor at the end keeps a blank line from going above the
         // first comment
-        let from = if entries.is_empty() { end } else { start + 1 };
-        let (open, close) = (format!("{open}\n"), format!("{}{close}", ind(indent)));
-        self.lines(&open, &entries, indent + 1, from, end, Some(","), &close)
+        let from = if entries.is_empty() {
+            spec.end
+        } else {
+            start + 1
+        };
+        let (open, close) = (format!("{open}\n"), format!("{}{close}", ind(spec.indent)));
+        self.lines(
+            &entries,
+            LinesSpec {
+                open: &open,
+                close: &close,
+                indent: spec.indent + 1,
+                from,
+                to: spec.end,
+                list: Some(","),
+            },
+        )
     }
 
     fn expr(&mut self, e: &Expr, indent: usize) -> String {
@@ -621,8 +668,9 @@ impl<'a> Printer<'a> {
                 let p = op.prec();
                 let lp = prec(l);
                 let rp = prec(r);
-                let left_parens =
-                    lp < p || (p == COMPARE && lp == COMPARE) || (*op == BinOp::Pow && lp == p);
+                let left_parens = lp < p
+                    || (p == BinOp::COMPARE_PREC && lp == BinOp::COMPARE_PREC)
+                    || (*op == BinOp::Pow && lp == p);
                 let right_parens = rp < p || (rp == p && *op != BinOp::Pow);
                 let a = self.paren(l, indent, left_parens);
                 let b = self.paren(r, indent, right_parens);
@@ -633,8 +681,18 @@ impl<'a> Printer<'a> {
                 let multi = self.multiline(e.span) && args.len() > 1 && self.args_multiline(e);
                 let (from, end) = (f.span.end as usize, e.span.end as usize);
                 let entries = expr_entries(args);
-                let list =
-                    self.bracketed("()", entries, multi, indent, from, end, None, hugs(args));
+                let list = self.bracketed(
+                    entries,
+                    BracketSpec {
+                        brackets: "()",
+                        multi,
+                        indent,
+                        from,
+                        end,
+                        id: None,
+                        hug: hugs(args),
+                    },
+                );
                 format!("{callee}{list}")
             }
             ExprKind::Generic(inner, args) => {
@@ -649,7 +707,18 @@ impl<'a> Printer<'a> {
                 entries.extend(expr_entries(args));
                 let (from, end) = (e.span.start as usize, e.span.end as usize);
                 let hug = ty.is_none() && hugs(args);
-                let list = self.bracketed("()", entries, false, indent, from, end, None, hug);
+                let list = self.bracketed(
+                    entries,
+                    BracketSpec {
+                        brackets: "()",
+                        multi: false,
+                        indent,
+                        from,
+                        end,
+                        id: None,
+                        hug,
+                    },
+                );
                 format!("@{name}{list}")
             }
             ExprKind::Field(b, name) => {
@@ -691,14 +760,16 @@ impl<'a> Printer<'a> {
                 };
                 let (multi, end) = (self.multiline(e.span), e.span.end as usize);
                 let list = self.bracketed(
-                    brackets,
                     entries,
-                    multi,
-                    indent,
-                    from as usize,
-                    end,
-                    None,
-                    false,
+                    BracketSpec {
+                        brackets,
+                        multi,
+                        indent,
+                        from: from as usize,
+                        end,
+                        id: None,
+                        hug: false,
+                    },
                 );
                 format!("{head}{list}")
             }
@@ -765,13 +836,41 @@ impl<'a> Printer<'a> {
             i.span.end,
         );
         let close = format!("{}}}", ind(indent));
-        out + &self.lines("{\n", &arms, indent + 1, from, end as usize, None, &close)
+        out + &self.lines(
+            &arms,
+            LinesSpec {
+                open: "{\n",
+                close: &close,
+                indent: indent + 1,
+                from,
+                to: end as usize,
+                list: None,
+            },
+        )
     }
+}
+
+struct LinesSpec<'a> {
+    open: &'a str,
+    close: &'a str,
+    indent: usize,
+    from: usize,
+    to: usize,
+    list: Option<&'a str>,
+}
+
+struct BracketSpec {
+    brackets: &'static str,
+    multi: bool,
+    indent: usize,
+    from: usize,
+    end: usize,
+    id: Option<usize>,
+    hug: bool,
 }
 
 // precedence levels around the binary operators' (`BinOp::prec`; higher binds tighter)
 const ELSE: u8 = 0;
-const COMPARE: u8 = 3;
 const UNARY: u8 = 12;
 const POSTFIX: u8 = 14;
 

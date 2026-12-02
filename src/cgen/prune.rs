@@ -17,7 +17,6 @@ struct Item {
     kind: Kind,
 }
 
-#[derive(PartialEq)]
 enum Kind {
     Include(String),
     /// include guard plumbing: dropped from the pruned output
@@ -54,7 +53,8 @@ const HEADERS: &[(&str, &str)] = &[
     ),
     (
         "stdio.h",
-        "FILE stdout stderr fwrite fputs fputc fflush printf fprintf snprintf puts",
+        "FILE stdout stderr fwrite fputs fputc fflush printf fprintf snprintf puts \
+         flockfile funlockfile",
     ),
     (
         "stdlib.h",
@@ -247,7 +247,7 @@ fn skip_literal(b: &[u8], mut i: usize) -> usize {
         }
         i += 1;
     }
-    i + 1
+    (i + 1).min(b.len())
 }
 
 fn directive_kind(line: &str) -> Kind {

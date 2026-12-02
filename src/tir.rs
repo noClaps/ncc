@@ -396,6 +396,17 @@ impl Expr {
 }
 
 impl Local {
+    /// A compiler-generated temporary local variable.
+    pub fn temp(name: impl Into<String>, ty: TyId, mutable: bool) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            mutable,
+            kind: LocalKind::Normal,
+            boxed: false,
+        }
+    }
+
     /// Whether the variable is not shared with other code: not captured, aliased or boxed.
     pub fn unshared(&self) -> bool {
         matches!(self.kind, LocalKind::Normal | LocalKind::Param) && !self.boxed
@@ -409,6 +420,15 @@ impl Program {
             VarRef::Local(l) => self.funcs[f].locals[l].ty,
             VarRef::Global(g) => self.globals[g].ty,
         }
+    }
+
+    /// Whether any expression in the program spawns an `async` task.
+    pub fn has_async(&self) -> bool {
+        let mut found = false;
+        crate::check::flow::visit_program(self, &mut |e| {
+            found |= matches!(e.kind, EK::Async(..));
+        });
+        found
     }
 }
 
@@ -436,6 +456,17 @@ impl Pat {
     pub fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         pat_exprs!(self, f, iter_mut, for_each_expr_mut)
     }
+
+    /// Apply `f` to each local variable bound by the pattern.
+    pub fn for_each_bind(&self, f: &mut dyn FnMut(LocalId)) {
+        match self {
+            Pat::Bind(l) => f(*l),
+            Pat::Wild | Pat::Value(_) | Pat::Cond(_) => {}
+            Pat::Tuple(ps) | Pat::Struct(ps) | Pat::Array(ps) | Pat::Variant(_, ps) => {
+                ps.iter().for_each(|p| p.for_each_bind(f));
+            }
+        }
+    }
 }
 
 /// The expressions of a statement itself (including indices of its target), not those of the
@@ -453,8 +484,7 @@ macro_rules! own_exprs {
             | SK::Lock { mutex: e, .. } => vec![e],
             SK::Return(e) | SK::Break(_, e) => e.$iter().collect(),
             SK::Assign(pl, e) => {
-                // the value, then the indices from the outermost place in: reversed, the
-                // evaluation order
+                // the value runs first, then the place's indices from the innermost container out
                 let mut pl = pl;
                 let mut out = vec![e];
                 loop {
@@ -467,7 +497,7 @@ macro_rules! own_exprs {
                         }
                     }
                 }
-                out.reverse();
+                out[1..].reverse();
                 out
             }
             SK::Continue(_) | SK::Block(_) => vec![],

@@ -14,6 +14,12 @@ pub enum Format {
     Exe,
 }
 
+pub enum FmtOutput {
+    InPlace,
+    Stdout,
+    File(String),
+}
+
 #[derive(Default)]
 pub struct Options {
     pub file: Option<PathBuf>,
@@ -200,19 +206,6 @@ impl Drop for TempDir {
     }
 }
 
-/// `p` for messages and `#line`: relative to the working directory when inside it, without
-/// `.` components.
-fn display_path(p: &Path) -> String {
-    let clean: PathBuf = p
-        .components()
-        .filter(|c| !matches!(c, std::path::Component::CurDir))
-        .collect();
-    let rel = std::env::current_dir()
-        .ok()
-        .and_then(|d| clean.strip_prefix(d).ok().map(Path::to_path_buf));
-    rel.unwrap_or(clean).display().to_string()
-}
-
 /// Compile a program to the given format at `out`. Returns false on failure (already reported).
 fn compile(
     p: &Program,
@@ -235,7 +228,7 @@ fn compile(
     for f in &files {
         match std::fs::read_to_string(f) {
             Ok(text) => externs.push(cgen::ExternSource {
-                path: display_path(f),
+                path: crate::diag::display_path(f),
                 text,
             }),
             Err(_) => {
@@ -447,7 +440,7 @@ pub fn init(name: Option<String>) -> ExitCode {
     }
 }
 
-pub fn fmt(file: &Path, check: bool, output: Option<Option<String>>) -> ExitCode {
+pub fn fmt(file: &Path, check: bool, output: FmtOutput) -> ExitCode {
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,
         Err(e) => {
@@ -478,19 +471,19 @@ pub fn fmt(file: &Path, check: bool, output: Option<Option<String>>) -> ExitCode
         return ExitCode::FAILURE;
     }
     let r = match output {
-        None => {
+        FmtOutput::InPlace => {
             if formatted == src {
                 return ExitCode::SUCCESS;
             }
             std::fs::write(file, &formatted).map_err(|e| (file.display().to_string(), e))
         }
-        Some(None) => {
+        FmtOutput::Stdout => {
             use std::io::Write;
             std::io::stdout()
                 .write_all(formatted.as_bytes())
                 .map_err(|e| ("stdout".into(), e))
         }
-        Some(Some(out)) => std::fs::write(&out, &formatted).map_err(|e| (out, e)),
+        FmtOutput::File(out) => std::fs::write(&out, &formatted).map_err(|e| (out, e)),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

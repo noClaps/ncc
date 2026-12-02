@@ -138,8 +138,7 @@ fn main() -> ExitCode {
         "fmt" => {
             let mut file: Option<String> = None;
             let mut check = false;
-            // None: edit in place; Some(None): stdout; Some(Some(path)): that file
-            let mut output: Option<Option<String>> = None;
+            let mut output = driver::FmtOutput::InPlace;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
@@ -160,10 +159,14 @@ fn main() -> ExitCode {
                         };
                         if takes {
                             let v = rest[i + 1].clone();
-                            output = Some(if v == "-" { None } else { Some(v) });
+                            output = if v == "-" {
+                                driver::FmtOutput::Stdout
+                            } else {
+                                driver::FmtOutput::File(v)
+                            };
                             i += 1;
                         } else {
-                            output = Some(None);
+                            output = driver::FmtOutput::Stdout;
                         }
                     }
                     a if a.starts_with('-') && a.len() > 1 => {

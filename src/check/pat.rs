@@ -266,4 +266,97 @@ impl Checker {
         let tys: Vec<TyId> = ts.iter().chain(rest).copied().collect();
         self.matrix_exhaustive(&sub, &tys)
     }
+
+    pub(super) fn check_if(
+        &mut self,
+        ife: &ast::IfExpr,
+        value_ty: Option<TyId>,
+        span: Span,
+    ) -> Result<Expr> {
+        let id = self.new_jump();
+        let scrutinee = match &ife.scrutinee {
+            Some(s) => {
+                let x = self.check_expr(s, None)?;
+                match self.types.kind(x.ty) {
+                    TyKind::Map(..) => {
+                        return err(
+                            s.span,
+                            "maps cannot be matched directly; use a bare `if { ... }` with conditions",
+                        );
+                    }
+                    TyKind::Fn(..) | TyKind::Fut(_) | TyKind::Void => {
+                        return err(
+                            s.span,
+                            format!("`{}` values cannot be matched", self.types.show(x.ty)),
+                        );
+                    }
+                    _ => {}
+                }
+                Some(x)
+            }
+            None => None,
+        };
+        self.ctx().jumps.push(JumpCtx {
+            id,
+            kind: value_ty.map_or(JumpKind::If, JumpKind::Value),
+            label: ife.label.clone(),
+        });
+        let r = (|| {
+            let mut arms = Vec::new();
+            for arm in &ife.arms {
+                self.push_scope();
+                self.ix.scopes.push(arm.span);
+                let res = (|| {
+                    let pats = (arm.patterns.iter())
+                        .map(|p| match &scrutinee {
+                            Some(s) => self.check_pattern(p, s.ty, arm.patterns.len() > 1),
+                            None if matches!(p.kind, E::Wildcard) => Ok(Pat::Wild),
+                            None => Ok(Pat::Cond(self.expect_expr(p, BOOL)?)),
+                        })
+                        .collect::<Result<_>>()?;
+                    let body = self.check_block(&arm.body);
+                    if value_ty.is_some() && flow::block_completes(&body) {
+                        return err(
+                            arm.body.span,
+                            "this branch must produce a value with `break <value>`",
+                        );
+                    }
+                    Ok(Arm {
+                        patterns: pats,
+                        body,
+                    })
+                })();
+                self.ix.scopes.pop();
+                self.pop_scope();
+                arms.push(res?);
+            }
+            Ok(arms)
+        })();
+        self.ctx().jumps.pop();
+        let arms = r?;
+        let exhaustive = match &scrutinee {
+            Some(s) => self.exhaustive(&arms, s.ty),
+            None => arms.iter().any(|a| {
+                a.patterns.iter().any(|p| match p {
+                    Pat::Wild => true,
+                    Pat::Cond(e) => matches!(e.kind, EK::Lit(Lit::Bool(true))),
+                    _ => false,
+                })
+            }),
+        };
+        if !exhaustive {
+            return err_code(
+                span,
+                "`if` branches are not exhaustive; add a fallback `_ -> { ... }` branch",
+                codes::NOT_EXHAUSTIVE,
+                &[],
+            );
+        }
+        let kind = EK::If(Box::new(If {
+            id,
+            scrutinee,
+            arms,
+        }));
+        Ok(Expr::new(kind, value_ty.unwrap_or(VOID), span))
+    }
 }

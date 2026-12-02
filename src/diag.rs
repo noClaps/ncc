@@ -84,10 +84,21 @@ impl SourceMap {
         }
         let f = self.file(span.file);
         let (line, _) = f.line_col(span.start as usize);
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let path = f.path.strip_prefix(&cwd).unwrap_or(&f.path);
-        format!("{}:{line}", path.display())
+        format!("{}:{line}", display_path(&f.path))
     }
+}
+
+/// `p` for messages and `#line`: relative to the working directory when inside it, without
+/// `.` components.
+pub fn display_path(p: &std::path::Path) -> String {
+    let clean: PathBuf = p
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    let rel = std::env::current_dir()
+        .ok()
+        .and_then(|d| clean.strip_prefix(d).ok().map(std::path::Path::to_path_buf));
+    rel.unwrap_or(clean).display().to_string()
 }
 
 #[derive(Debug, Clone)]

@@ -470,11 +470,7 @@ impl Checker {
             c = inner;
         }
         let at = match &c.kind {
-            E::Field(_, n) => Span {
-                file: c.span.file,
-                start: c.span.end.saturating_sub(n.len() as u32),
-                end: c.span.end,
-            },
+            E::Field(_, n) => name_suffix(c.span, n.len()),
             _ => c.span,
         };
         if let Some(callee_def) = self.ix.fn_spans.get(&f).copied() {
@@ -572,9 +568,8 @@ impl Index {
 /// The element (or map value) type of `t`, for indexing with `[...]`.
 pub fn elem_of(types: &Types, t: TyId) -> Option<TyId> {
     match types.kind(types.base(t)) {
-        TyKind::Array(e) | TyKind::Fixed(e, _) | TyKind::Map(_, e) => Some(*e),
-        TyKind::Str => Some(CHAR),
-        _ => None,
+        TyKind::Map(_, e) => Some(*e),
+        _ => types.elem(t),
     }
 }
 

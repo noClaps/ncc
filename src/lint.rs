@@ -112,7 +112,7 @@ pub enum UnusedKind {
 
 impl UnusedKind {
     /// The diagnostic code the language server attaches (and its quick fixes look for).
-    pub fn code(self) -> &'static str {
+    pub const fn code(self) -> &'static str {
         match self {
             Self::Variable => "unused-variable",
             Self::Parameter => "unused-parameter",

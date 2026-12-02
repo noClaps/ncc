@@ -188,6 +188,13 @@ impl Types {
         t
     }
 
+    /// Whether `t` (unwrapping nominal types) is a scalar value type compared directly in C.
+    pub fn is_prim(&self, t: TyId) -> bool {
+        let b = self.base(t);
+        matches!(b, BOOL | BYTE | INT | UINT | FLOAT | CHAR)
+            || matches!(self.kind(b), TyKind::Enum(_)) && !self.enum_has_payload(b)
+    }
+
     /// Element type for indexable sequences (arrays, fixed arrays, str).
     pub fn elem(&self, t: TyId) -> Option<TyId> {
         match self.kind(self.base(t)) {

@@ -73,9 +73,16 @@ pub fn substitute(t: &T, binds: &HashMap<String, T>) -> T {
             _ => None,
         })
     };
-    let tps: Vec<String> = binds.keys().cloned().collect();
-    if let Some(p) = param(t, &tps) {
-        return binds[p].clone();
+    if let T::Named {
+        module: None,
+        name,
+        args,
+        ..
+    } = t
+        && args.is_empty()
+        && let Some(bound) = binds.get(name)
+    {
+        return bound.clone();
     }
     match t {
         T::Named {

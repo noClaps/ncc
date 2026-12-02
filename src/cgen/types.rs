@@ -339,64 +339,7 @@ impl<'t> TypeGen<'t> {
                 let open = format!("{}{{", def.name);
                 self.product_bodies(&self.c_fields(kind), &open, "}", Some(names))
             }
-            TyKind::Enum(ei) => {
-                let def = self.t.enums[*ei as usize].clone();
-                if !self.t.enum_has_payload(t) {
-                    let mut st = s("switch (x) {");
-                    for (vi, (vn, _)) in def.variants.iter().enumerate() {
-                        w!(
-                            st,
-                            " case {vi}: nc_sb_cstr(sb, \"{}.{vn}\"); break;",
-                            c_escape_str(&def.name)
-                        );
-                    }
-                    st.push_str(" }");
-                    return prim("nc_hash_u64(x)", &st);
-                }
-                let mut rl = s("if (x && nc_dec(&x->rc)) { switch (x->tag) {");
-                let mut eq = s(
-                    "if (a == b) return true; if (a->tag != b->tag) return false; switch (a->tag) {",
-                );
-                let mut hs = s("uint64_t h = nc_hash_u64(x->tag); switch (x->tag) {");
-                let mut st = s("switch (x->tag) {");
-                for (vi, (vn, ps)) in def.variants.iter().enumerate() {
-                    w!(rl, " case {vi}:");
-                    w!(eq, " case {vi}: return true");
-                    w!(hs, " case {vi}:");
-                    w!(
-                        st,
-                        " case {vi}: nc_sb_cstr(sb, \"{}.{vn}\");",
-                        c_escape_str(&def.name)
-                    );
-                    if !ps.is_empty() {
-                        st.push_str(" nc_sb_cstr(sb, \"(\");");
-                    }
-                    for (k, p) in ps.iter().enumerate() {
-                        let p = self.t.base(*p);
-                        if self.t.is_managed(p) {
-                            w!(rl, " rl_{p}(x->u.v{vi}.p{k});");
-                        }
-                        w!(eq, " && eq_{p}(a->u.v{vi}.p{k}, b->u.v{vi}.p{k})");
-                        w!(hs, " h = nc_hash_mix(h, hs_{p}(x->u.v{vi}.p{k}));");
-                        if k > 0 {
-                            st.push_str(" nc_sb_cstr(sb, \", \");");
-                        }
-                        w!(st, " st_{p}(sb, x->u.v{vi}.p{k});");
-                    }
-                    if !ps.is_empty() {
-                        st.push_str(" nc_sb_cstr(sb, \")\");");
-                    }
-                    rl.push_str(" break;");
-                    eq.push(';');
-                    hs.push_str(" break;");
-                    st.push_str(" break;");
-                }
-                rl.push_str(" } free(x); }");
-                eq.push_str(" } return false;");
-                hs.push_str(" } return h;");
-                st.push_str(" }");
-                (s("if (x) nc_inc(&x->rc);"), rl, eq, hs, st)
-            }
+            TyKind::Enum(ei) => self.enum_bodies(t, *ei),
             TyKind::Fn(..) => (
                 s("nc_env_rt(x.env);"),
                 s("nc_env_release(x.env);"),
@@ -408,6 +351,71 @@ impl<'t> TypeGen<'t> {
             TyKind::Mutex(_) => handle("nc_mutex"),
             TyKind::Never | TyKind::Named(_) | TyKind::Const(..) => unreachable!(),
         }
+    }
+
+    fn enum_bodies(&self, t: TyId, ei: u32) -> (String, String, String, String, String) {
+        let s = |x: &str| x.to_string();
+        let def = &self.t.enums[ei as usize];
+        if !self.t.enum_has_payload(t) {
+            let mut st = s("switch (x) {");
+            for (vi, (vn, _)) in def.variants.iter().enumerate() {
+                w!(
+                    st,
+                    " case {vi}: nc_sb_cstr(sb, \"{}.{vn}\"); break;",
+                    c_escape_str(&def.name)
+                );
+            }
+            st.push_str(" }");
+            return (
+                s(""),
+                s(""),
+                s("return a == b;"),
+                s("return nc_hash_u64(x);"),
+                st,
+            );
+        }
+        let mut rl = s("if (x && nc_dec(&x->rc)) { switch (x->tag) {");
+        let mut eq =
+            s("if (a == b) return true; if (a->tag != b->tag) return false; switch (a->tag) {");
+        let mut hs = s("uint64_t h = nc_hash_u64(x->tag); switch (x->tag) {");
+        let mut st = s("switch (x->tag) {");
+        for (vi, (vn, ps)) in def.variants.iter().enumerate() {
+            w!(rl, " case {vi}:");
+            w!(eq, " case {vi}: return true");
+            w!(hs, " case {vi}:");
+            w!(
+                st,
+                " case {vi}: nc_sb_cstr(sb, \"{}.{vn}\");",
+                c_escape_str(&def.name)
+            );
+            if !ps.is_empty() {
+                st.push_str(" nc_sb_cstr(sb, \"(\");");
+            }
+            for (k, p) in ps.iter().enumerate() {
+                let p = self.t.base(*p);
+                if self.t.is_managed(p) {
+                    w!(rl, " rl_{p}(x->u.v{vi}.p{k});");
+                }
+                w!(eq, " && eq_{p}(a->u.v{vi}.p{k}, b->u.v{vi}.p{k})");
+                w!(hs, " h = nc_hash_mix(h, hs_{p}(x->u.v{vi}.p{k}));");
+                if k > 0 {
+                    st.push_str(" nc_sb_cstr(sb, \", \");");
+                }
+                w!(st, " st_{p}(sb, x->u.v{vi}.p{k});");
+            }
+            if !ps.is_empty() {
+                st.push_str(" nc_sb_cstr(sb, \")\");");
+            }
+            rl.push_str(" break;");
+            eq.push(';');
+            hs.push_str(" break;");
+            st.push_str(" break;");
+        }
+        rl.push_str(" } free(x); }");
+        eq.push_str(" } return false;");
+        hs.push_str(" } return h;");
+        st.push_str(" }");
+        (s("if (x) nc_inc(&x->rc);"), rl, eq, hs, st)
     }
 
     /// The C members of a tuple or struct type, with their types.

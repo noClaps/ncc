@@ -69,6 +69,37 @@ fn field_of_var(e: &Expr) -> Option<(LocalId, usize)> {
 
 /// Split the qualifying locals of function `f`; whether any were.
 fn split(p: &mut Program, f: FuncId) -> bool {
+    let cands = find_candidates(p, f);
+    if cands.is_empty() {
+        return false;
+    }
+    // a local per field
+    let mut map: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    let func = &mut p.funcs[f];
+    let mut ls: Vec<_> = cands.into_iter().collect();
+    ls.sort_by_key(|(l, _)| *l);
+    for (l, fs) in ls {
+        let (name, mutable) = (func.locals[l].name.clone(), func.locals[l].mutable);
+        let ids = fs
+            .into_iter()
+            .map(|(fname, ty)| {
+                util::fresh_local(&mut func.locals, format!("{name}_{fname}"), ty, mutable)
+            })
+            .collect();
+        map.insert(l, ids);
+    }
+    let mut body = std::mem::take(&mut func.body);
+    for s in &mut body.stmts {
+        rw_stmt(s, &map);
+    }
+    let locals = &mut p.funcs[f].locals;
+    util::each_block_mut(&mut body, &mut |b| expand(b, &map, locals));
+    p.funcs[f].body = body;
+    true
+}
+
+/// Locals of `f` that can be replaced by one scalar local per field.
+fn find_candidates(p: &Program, f: FuncId) -> HashMap<LocalId, Vec<(String, TyId)>> {
     // locals that nested functions capture are read whole when the closure is made
     let captured: HashSet<LocalId> = (p.funcs.iter())
         .filter(|g| g.parent == Some(f))
@@ -86,7 +117,7 @@ fn split(p: &mut Program, f: FuncId) -> bool {
         }
     }
     if cands.is_empty() {
-        return false;
+        return cands;
     }
     // every read of a candidate must be a field read
     let mut reads: HashMap<LocalId, usize> = HashMap::new();
@@ -105,7 +136,9 @@ fn split(p: &mut Program, f: FuncId) -> bool {
             }
             EK::If(i) => {
                 for pt in i.arms.iter().flat_map(|a| &a.patterns) {
-                    pat_binds(pt, &mut bad);
+                    pt.for_each_bind(&mut |l| {
+                        bad.insert(l);
+                    });
                 }
             }
             _ => {}
@@ -113,15 +146,8 @@ fn split(p: &mut Program, f: FuncId) -> bool {
     });
     // and every definition a literal, every store a field store
     flow::visit_block_stmts(&func.body, &mut |s| match &s.kind {
-        SK::Let(Some(VarRef::Local(l)), init) => {
+        SK::Let(Some(VarRef::Local(l)), init) | SK::Assign(Place::Var(VarRef::Local(l)), init) => {
             let ok = literal_items(init)
-                .is_some_and(|items| cands.get(l).is_some_and(|fs| fs.len() == items.len()));
-            if !ok {
-                bad.insert(*l);
-            }
-        }
-        SK::Assign(Place::Var(VarRef::Local(l)), e) => {
-            let ok = literal_items(e)
                 .is_some_and(|items| cands.get(l).is_some_and(|fs| fs.len() == items.len()));
             if !ok {
                 bad.insert(*l);
@@ -142,51 +168,7 @@ fn split(p: &mut Program, f: FuncId) -> bool {
         !bad.contains(l)
             && reads.get(l).copied().unwrap_or(0) == field_reads.get(l).copied().unwrap_or(0)
     });
-    if cands.is_empty() {
-        return false;
-    }
-    // a local per field
-    let mut map: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
-    let func = &mut p.funcs[f];
-    let mut ls: Vec<_> = cands.into_iter().collect();
-    ls.sort_by_key(|(l, _)| *l);
-    for (l, fs) in ls {
-        let (name, mutable) = (func.locals[l].name.clone(), func.locals[l].mutable);
-        let ids = fs
-            .into_iter()
-            .map(|(fname, ty)| {
-                func.locals.push(Local {
-                    name: format!("{name}_{fname}"),
-                    ty,
-                    mutable,
-                    kind: LocalKind::Normal,
-                    boxed: false,
-                });
-                func.locals.len() - 1
-            })
-            .collect();
-        map.insert(l, ids);
-    }
-    let mut body = std::mem::take(&mut func.body);
-    for s in &mut body.stmts {
-        rw_stmt(s, &map);
-    }
-    let locals = &mut p.funcs[f].locals;
-    util::each_block_mut(&mut body, &mut |b| expand(b, &map, locals));
-    p.funcs[f].body = body;
-    true
-}
-
-fn pat_binds(p: &Pat, out: &mut HashSet<LocalId>) {
-    match p {
-        Pat::Bind(l) => {
-            out.insert(*l);
-        }
-        Pat::Tuple(ps) | Pat::Struct(ps) | Pat::Array(ps) | Pat::Variant(_, ps) => {
-            ps.iter().for_each(|p| pat_binds(p, out));
-        }
-        _ => {}
-    }
+    cands
 }
 
 /// `let l = T{a, b}` → `let l_0 = a`, `let l_1 = b`; `l = T{a, b}` → `l_0 = a`, `l_1 = b`,
@@ -223,7 +205,7 @@ fn expand(b: &mut Block, map: &HashMap<LocalId, Vec<LocalId>>, locals: &mut Vec<
                     .map(|i| {
                         items[i + 1..]
                             .iter()
-                            .any(|x| reads_local(x, ids[i]) || may_jump(x))
+                            .any(|x| reads_local(x, ids[i]) || util::may_jump(x))
                     })
                     .collect();
                 // the stores that wait, once all fields are evaluated
@@ -234,14 +216,12 @@ fn expand(b: &mut Block, map: &HashMap<LocalId, Vec<LocalId>>, locals: &mut Vec<
                         span: s.span,
                     };
                     if wait {
-                        locals.push(Local {
-                            name: format!("{}_new", locals[*id].name),
-                            ty: item.ty,
-                            mutable: false,
-                            kind: LocalKind::Normal,
-                            boxed: false,
-                        });
-                        let t = locals.len() - 1;
+                        let t = util::fresh_local(
+                            locals,
+                            format!("{}_new", locals[*id].name),
+                            item.ty,
+                            false,
+                        );
                         let (ty, span) = (item.ty, item.span);
                         out.push(Stmt {
                             kind: SK::Let(Some(VarRef::Local(t)), item),
@@ -265,18 +245,6 @@ fn reads_local(e: &Expr, l: LocalId) -> bool {
     let mut found = false;
     flow::visit_expr(e, &mut |x| {
         found |= matches!(x.kind, EK::Var(VarRef::Local(y)) if y == l)
-    });
-    found
-}
-
-/// Whether evaluating `e` may leave it other than by giving its value or panicking.
-fn may_jump(e: &Expr) -> bool {
-    let mut found = false;
-    flow::visit_expr(e, &mut |x| {
-        found |= matches!(
-            x.kind,
-            EK::If(_) | EK::Catch(..) | EK::Else(..) | EK::Try(_)
-        );
     });
     found
 }

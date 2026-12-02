@@ -20,15 +20,14 @@ use std::fmt::Write;
 
 use crate::ast::BinOp;
 use crate::tir::*;
-use crate::types::{BOOL, BYTE, CHAR, FLOAT, INT, TyKind, UINT};
+use crate::types::TyKind;
 
 use super::util::{self, Writes};
 
 pub fn run(p: &mut Program) -> bool {
     let mut changed = false;
     // spawned tasks may change globals at any time
-    let mut spawns = false;
-    crate::check::flow::visit_program(p, &mut |e| spawns |= matches!(e.kind, EK::Async(..)));
+    let spawns = p.has_async();
     for f in 0..p.funcs.len() {
         let mut body = std::mem::take(&mut p.funcs[f].body);
         let mut locals = std::mem::take(&mut p.funcs[f].locals);
@@ -64,9 +63,7 @@ enum Seen {
 
 impl Cse<'_> {
     fn prim(&self, t: crate::types::TyId) -> bool {
-        let b = self.p.types.base(t);
-        matches!(b, BOOL | BYTE | INT | UINT | FLOAT | CHAR)
-            || matches!(self.p.types.kind(b), TyKind::Enum(_)) && !self.p.types.enum_has_payload(b)
+        self.p.types.is_prim(t)
     }
 
     fn var_ok(&self, v: VarRef) -> bool {
@@ -163,14 +160,7 @@ impl Cse<'_> {
     }
 
     fn fresh(&mut self, ty: crate::types::TyId) -> LocalId {
-        self.locals.push(Local {
-            name: "cse".into(),
-            ty,
-            mutable: false,
-            kind: LocalKind::Normal,
-            boxed: false,
-        });
-        self.locals.len() - 1
+        util::fresh_local(self.locals, "cse", ty, false)
     }
 
     // ------------------------------------------------------------ CSE
@@ -182,13 +172,19 @@ impl Cse<'_> {
         {
             let mut live: HashMap<String, usize> = HashMap::new();
             for s in &b.stmts {
-                self.kill_nested(s, &mut live);
+                let simple =
+                    own_unconditional(s).is_some() && !crate::check::flow::has_nested_blocks(s);
+                let writes = (!simple).then(|| Writes::of_stmt(s));
+                if let Some(w) = &writes {
+                    self.kill_writes(w, &mut live);
+                }
                 if let Some(es) = own_unconditional(s) {
                     for e in es {
                         self.count(e, &mut live, &mut seen, &mut counts);
                     }
                 }
-                self.kill_target(s, &mut live);
+                let w = writes.unwrap_or_else(|| Writes::of_stmt(s));
+                self.kill_writes(&w, &mut live);
             }
         }
         if !counts.iter().any(|&c| c > 1) {
@@ -268,25 +264,14 @@ impl Cse<'_> {
         }
     }
 
-    /// Forget the expressions reading variables that the nested code of `s` may change. Its
-    /// own expressions run after that, so this errs on the safe side.
-    fn kill_nested(&self, s: &Stmt, live: &mut HashMap<String, usize>) {
-        let simple = own_unconditional(s).is_some() && !crate::check::flow::has_nested_blocks(s);
-        if simple {
-            return;
-        }
-        let w = Writes::of_stmt(s);
-        live.retain(|k, _| {
-            !w.vars.iter().any(|v| mentions(k, *v)) && !(w.calls && self.reads_mutable(k))
-        });
+    /// Whether key `k` is unaffected by the writes `w`.
+    fn keep_key(&self, k: &str, w: &Writes) -> bool {
+        !w.vars.iter().any(|v| mentions(k, *v)) && !(w.calls && self.reads_mutable(k))
     }
 
-    /// Forget the expressions reading the variables that `s` stores to.
-    fn kill_target(&self, s: &Stmt, live: &mut HashMap<String, usize>) {
-        let w = Writes::of_stmt(s);
-        live.retain(|k, _| {
-            !w.vars.iter().any(|v| mentions(k, *v)) && !(w.calls && self.reads_mutable(k))
-        });
+    /// Forget the expressions reading variables that `w` may change.
+    fn kill_writes(&self, w: &Writes, live: &mut HashMap<String, usize>) {
+        live.retain(|k, _| self.keep_key(k, w));
     }
 
     // ------------------------------------------------------------ LICM
@@ -311,9 +296,7 @@ impl Cse<'_> {
     /// expressions to initialise them with.
     fn hoist(&mut self, s: &mut Stmt) -> Vec<(LocalId, Expr)> {
         let w = Writes::of_stmt(s);
-        let invariant = |k: &str| {
-            !w.vars.iter().any(|v| mentions(k, *v)) && !(w.calls && self.reads_mutable(k))
-        };
+        let invariant = |k: &str| self.keep_key(k, &w);
         // candidates, outermost first: (key, expression)
         let mut found: Vec<(String, Expr)> = vec![];
         let mut add = |k: String, e: &Expr| {
@@ -328,22 +311,31 @@ impl Cse<'_> {
         let body = s.body().unwrap();
         for st in &body.stmts {
             for e in st.own_exprs() {
-                self.collect(e, false, &invariant, &mut add);
+                self.collect(e, &invariant, &mut add);
             }
             self.collect_nested(st, &invariant, &mut add);
         }
         if let SK::While { cond, .. } = &s.kind {
-            self.collect(cond, false, &invariant, &mut add);
+            self.collect(cond, &invariant, &mut add);
         }
         // `for` evaluates what it iterates once, before the loop
         if let SK::For { iter, .. } = &s.kind {
-            self.collect(iter, false, &invariant, &mut add);
+            self.collect(iter, &invariant, &mut add);
         }
         let mut out = vec![];
         for (k, e) in found {
             let l = self.fresh(e.ty);
             let to = Expr::new(EK::Var(VarRef::Local(l)), e.ty, e.span);
-            replace_key_stmt(self, s, &k, &to);
+            util::rewrite_exprs_stmt(s, &mut |x| {
+                if self.candidate(x).as_deref() == Some(k.as_str()) {
+                    let span = x.span;
+                    *x = to.clone();
+                    x.span = span;
+                    false
+                } else {
+                    true
+                }
+            });
             out.push((l, e));
             self.changed = true;
         }
@@ -389,11 +381,9 @@ impl Cse<'_> {
     fn collect(
         &self,
         e: &Expr,
-        first: bool,
         invariant: &dyn Fn(&str) -> bool,
         add: &mut dyn FnMut(String, &Expr),
     ) {
-        let _ = first;
         if let Some(k) = self.candidate(e)
             && invariant(&k)
             && speculatable(self.p, e)
@@ -401,20 +391,18 @@ impl Cse<'_> {
             add(k, e);
             return;
         }
-        {
-            e.for_each_child(&mut |c| self.collect(c, false, invariant, add));
-            if let EK::If(i) = &e.kind {
-                for pt in i.arms.iter().flat_map(|a| &a.patterns) {
-                    pt.for_each_expr(&mut |x| self.collect(x, false, invariant, add));
-                }
+        e.for_each_child(&mut |c| self.collect(c, invariant, add));
+        if let EK::If(i) = &e.kind {
+            for pt in i.arms.iter().flat_map(|a| &a.patterns) {
+                pt.for_each_expr(&mut |x| self.collect(x, invariant, add));
             }
-            for b in crate::check::flow::nested_blocks(e) {
-                for s in &b.stmts {
-                    for x in s.own_exprs() {
-                        self.collect(x, false, invariant, add);
-                    }
-                    self.collect_nested(s, invariant, add);
+        }
+        for b in crate::check::flow::nested_blocks(e) {
+            for s in &b.stmts {
+                for x in s.own_exprs() {
+                    self.collect(x, invariant, add);
                 }
+                self.collect_nested(s, invariant, add);
             }
         }
     }
@@ -428,7 +416,7 @@ impl Cse<'_> {
         if let Some(b) = s.body() {
             for s in &b.stmts {
                 for x in s.own_exprs() {
-                    self.collect(x, false, invariant, add);
+                    self.collect(x, invariant, add);
                 }
                 self.collect_nested(s, invariant, add);
             }
@@ -526,7 +514,7 @@ fn unconditional_children(e: &Expr) -> Vec<&Expr> {
         | EK::Unchecked(a) => vec![a],
         EK::Binary(BinOp::And | BinOp::Or, a, _) => vec![a],
         EK::Binary(_, a, b) => vec![a, b],
-        EK::Index(a, i) if !has_dollar(i) => vec![a, i],
+        EK::Index(a, i) if !util::has_dollar(i) => vec![a, i],
         EK::Index(a, _) => vec![a],
         EK::Call(Callee::Value(f), xs) => std::iter::once(&**f).chain(xs).collect(),
         EK::Call(_, xs)
@@ -555,7 +543,7 @@ fn unconditional_children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         EK::Binary(BinOp::And | BinOp::Or, a, _) => vec![a],
         EK::Binary(_, a, b) => vec![a, b],
         EK::Index(a, i) => {
-            if has_dollar(i) {
+            if util::has_dollar(i) {
                 vec![a]
             } else {
                 vec![a, i]
@@ -570,45 +558,5 @@ fn unconditional_children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         | EK::Struct(xs)
         | EK::Variant(_, xs) => xs.iter_mut().collect(),
         _ => vec![],
-    }
-}
-
-fn has_dollar(e: &Expr) -> bool {
-    let mut found = false;
-    crate::check::flow::visit_expr(e, &mut |x| found |= matches!(x.kind, EK::Dollar));
-    found
-}
-
-/// Replace every expression with key `k` in the loop statement `s` by `to`.
-fn replace_key_stmt(cx: &Cse, s: &mut Stmt, k: &str, to: &Expr) {
-    for e in s.own_exprs_mut() {
-        replace_key(cx, e, k, to);
-    }
-    if let Some(b) = s.body_mut() {
-        for s in &mut b.stmts {
-            replace_key_stmt(cx, s, k, to);
-        }
-    }
-}
-
-fn replace_key(cx: &Cse, e: &mut Expr, k: &str, to: &Expr) {
-    if cx.candidate(e).as_deref() == Some(k) {
-        let span = e.span;
-        *e = to.clone();
-        e.span = span;
-        return;
-    }
-    e.for_each_child_mut(&mut |c| replace_key(cx, c, k, to));
-    if let EK::If(i) = &mut e.kind {
-        for arm in &mut i.arms {
-            for pt in &mut arm.patterns {
-                pt.for_each_expr_mut(&mut |x| replace_key(cx, x, k, to));
-            }
-        }
-    }
-    for b in crate::check::flow::nested_blocks_mut(e) {
-        for s in &mut b.stmts {
-            replace_key_stmt(cx, s, k, to);
-        }
     }
 }

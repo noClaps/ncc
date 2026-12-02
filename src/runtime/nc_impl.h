@@ -550,9 +550,7 @@ static nc_str *nc_sb_finish(nc_sb *sb) {
 }
 /* `*sp = *sp <> s`, `s` the text in `sb`, which is freed */
 static void nc_str_sb_into(nc_str **sp, nc_sb *sb) {
-  int64_t clen = 0;
-  for (int64_t i = 0; i < sb->len; i++) clen += ((unsigned char)sb->buf[i] & 0xC0) != 0x80;
-  nc_str_put_into(sp, sb->buf, sb->len, clen);
+  nc_str_put_into(sp, sb->buf, sb->len, nc_utf8_count(sb->buf, sb->len));
   nc_sb_free(sb);
 }
 
@@ -646,13 +644,18 @@ static inline void *nc_arr_slot(nc_arr **ap, uint64_t i, const char *loc) {
   nc_arr_unique(ap);
   return (char *)(*ap)->data + i * (*ap)->ti->size;
 }
+/* room for `n` more elements in `a`, which must be unique; the capacity at least doubles */
+static void nc_arr_reserve(nc_arr *a, int64_t n) {
+  if (a->len + n <= a->cap) return;
+  int64_t cap = a->cap ? a->cap * 2 : 4;
+  if (cap < a->len + n) cap = a->len + n;
+  a->data = nc_check_alloc(realloc(a->data, (size_t)cap * a->ti->size));
+  a->cap = cap;
+}
 /* push takes ownership of the element bytes; array must be unique */
 void nc_arr_push(nc_arr **ap, const void *elem) {
   nc_arr *a = *ap;
-  if (a->len == a->cap) {
-    a->cap = a->cap ? a->cap * 2 : 4;
-    a->data = nc_check_alloc(realloc(a->data, (size_t)a->cap * a->ti->size));
-  }
+  nc_arr_reserve(a, 1);
   memcpy((char *)a->data + (size_t)a->len * a->ti->size, elem, a->ti->size);
   a->len++;
 }
@@ -661,14 +664,6 @@ static nc_arr *nc_arr_cat(const nc_arr *a, const nc_arr *b) {
   nc_arr_append(r, a->data, a->len);
   nc_arr_append(r, b->data, b->len);
   return r;
-}
-/* room for `n` more elements in `a`, which must be unique; the capacity at least doubles */
-static void nc_arr_reserve(nc_arr *a, int64_t n) {
-  if (a->len + n <= a->cap) return;
-  int64_t cap = a->cap ? a->cap * 2 : 4;
-  if (cap < a->len + n) cap = a->len + n;
-  a->data = nc_check_alloc(realloc(a->data, (size_t)cap * a->ti->size));
-  a->cap = cap;
 }
 /* `*ap = *ap <> b`, appending in place when `*ap` is uniquely owned */
 static void nc_arr_cat_into(nc_arr **ap, const nc_arr *b) {

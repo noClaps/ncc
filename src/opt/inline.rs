@@ -60,48 +60,16 @@ pub fn run(p: &mut Program) -> bool {
 /// Calls of a top-level function through its value (`f` passed as `fn` then called directly
 /// where it is known) become direct calls.
 fn resolve_fn_refs(p: &mut Program) {
-    fn expr(e: &mut Expr) {
-        e.for_each_child_mut(&mut expr);
-        walk_nested(e, &mut |b| block(b));
-        if let EK::Call(c @ Callee::Value(_), _) = &mut e.kind
-            && let Callee::Value(v) = c
-            && let EK::FnRef(f) = v.kind
-        {
-            *c = Callee::Direct(f);
-        }
-    }
-    fn block(b: &mut Block) {
-        for s in &mut b.stmts {
-            for e in s.own_exprs_mut() {
-                expr(e);
-            }
-            if let Some(b) = s.body_mut() {
-                block(b);
-            }
-        }
-    }
     for f in &mut p.funcs {
-        block(&mut f.body);
-    }
-}
-
-/// Apply `f` to the blocks nested in `e` and the expressions of its `if` patterns' blocks.
-fn walk_nested(e: &mut Expr, f: &mut dyn FnMut(&mut Block)) {
-    if let EK::If(i) = &mut e.kind {
-        for arm in &mut i.arms {
-            for pt in &mut arm.patterns {
-                pt.for_each_expr_mut(&mut |x| walk_nested_expr(x, f));
+        super::util::rewrite_exprs_post_block(&mut f.body, &mut |e| {
+            if let EK::Call(c @ Callee::Value(_), _) = &mut e.kind
+                && let Callee::Value(v) = c
+                && let EK::FnRef(f) = v.kind
+            {
+                *c = Callee::Direct(f);
             }
-        }
+        });
     }
-    for b in crate::check::flow::nested_blocks_mut(e) {
-        f(b);
-    }
-}
-
-fn walk_nested_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Block)) {
-    e.for_each_child_mut(&mut |c| walk_nested_expr(c, f));
-    walk_nested(e, f);
 }
 
 fn direct_calls(b: &Block) -> Vec<FuncId> {
@@ -180,8 +148,7 @@ fn can_inline(f: &Func) -> bool {
 fn max_jump(p: &Program) -> JumpId {
     let mut m = 0;
     for f in &p.funcs {
-        let mut b = f.body.clone();
-        Remap::jumps_in(&mut b, &mut |id| m = m.max(id));
+        Remap::jumps_in(&f.body, &mut |id| m = m.max(id));
     }
     m
 }
@@ -204,32 +171,12 @@ struct Inliner<'a> {
 
 impl Inliner<'_> {
     fn block(&mut self, b: &mut Block) {
-        for s in &mut b.stmts {
-            for e in s.own_exprs_mut() {
-                self.expr(e);
+        super::util::rewrite_exprs_post_block(b, &mut |e| {
+            if let Some(x) = self.inline(e) {
+                *e = x;
+                self.changed = true;
             }
-            if let Some(b) = s.body_mut() {
-                self.block(b);
-            }
-        }
-    }
-
-    fn expr(&mut self, e: &mut Expr) {
-        e.for_each_child_mut(&mut |c| self.expr(c));
-        if let EK::If(i) = &mut e.kind {
-            for arm in &mut i.arms {
-                for pt in &mut arm.patterns {
-                    pt.for_each_expr_mut(&mut |x| self.expr(x));
-                }
-            }
-        }
-        for b in crate::check::flow::nested_blocks_mut(e) {
-            self.block(b);
-        }
-        if let Some(x) = self.inline(e) {
-            *e = x;
-            self.changed = true;
-        }
+        });
     }
 
     /// The inlined form of `e` when it is an inlinable call (or a `try` of one).
@@ -276,7 +223,7 @@ impl Inliner<'_> {
         let id = self.fresh_jump();
         let mut body = callee.body.clone();
         let mut jumps = HashMap::new();
-        Remap::jumps_in(&mut body, &mut |j| {
+        Remap::jumps_in(&body, &mut |j| {
             jumps.entry(j).or_insert(0);
         });
         for v in jumps.values_mut() {
@@ -328,40 +275,17 @@ struct Remap<'a> {
 
 impl Remap<'_> {
     /// Apply `f` to every jump target defined in `b` (not to `break` and `continue`).
-    fn jumps_in(b: &mut Block, f: &mut dyn FnMut(JumpId)) {
-        fn expr(e: &mut Expr, f: &mut dyn FnMut(JumpId)) {
-            e.for_each_child_mut(&mut |c| expr(c, f));
-            match &mut e.kind {
-                EK::If(i) => {
-                    f(i.id);
-                    for arm in &mut i.arms {
-                        for pt in &mut arm.patterns {
-                            pt.for_each_expr_mut(&mut |x| expr(x, f));
-                        }
-                        block(&mut arm.body, f);
-                    }
-                }
-                EK::Catch(_, _, b, id) | EK::Else(_, Fallback::Block(b, id)) => {
-                    f(*id);
-                    block(b, f);
-                }
-                _ => {}
+    fn jumps_in(b: &Block, f: &mut dyn FnMut(JumpId)) {
+        crate::check::flow::visit_block_stmts(b, &mut |s| {
+            if let SK::While { id, .. } | SK::For { id, .. } | SK::Lock { id, .. } = s.kind {
+                f(id);
             }
-        }
-        fn block(b: &mut Block, f: &mut dyn FnMut(JumpId)) {
-            for s in &mut b.stmts {
-                if let SK::While { id, .. } | SK::For { id, .. } | SK::Lock { id, .. } = s.kind {
-                    f(id);
-                }
-                for e in s.own_exprs_mut() {
-                    expr(e, f);
-                }
-                if let Some(b) = s.body_mut() {
-                    block(b, f);
-                }
-            }
-        }
-        block(b, f);
+        });
+        crate::check::flow::visit_block(b, &mut |e| match &e.kind {
+            EK::If(i) => f(i.id),
+            EK::Catch(_, _, _, id) | EK::Else(_, Fallback::Block(_, id)) => f(*id),
+            _ => {}
+        });
     }
 
     fn local(&self, l: &mut LocalId) {

@@ -1,12 +1,12 @@
 //! The call around the cursor, shared by signature help and completion.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use lsp_types::*;
 
-use super::{BUILTINS, DeclKind, Server, docs, is_ident_byte, markdown};
-use std::collections::HashMap;
-
-use super::complete::{generic_open, qualified, tabstops, unclosed};
-use super::tyexpr;
+use super::context::{generic_open, qualified, tabstops, unclosed};
+use super::{BUILTINS, DeclKind, Server, docs, is_ident_byte, markdown, tyexpr};
 use crate::ast::TypeExpr;
 use crate::check::index::Sig;
 use crate::lexer::{Tok, Token};
@@ -26,12 +26,16 @@ pub struct CallCtx {
 }
 
 impl Server {
-    /// The unclosed call `callee(` (or `callee<T>(`) around `off`.
-    pub(super) fn call_at(&self, uri: &Uri, off: usize) -> Option<CallCtx> {
-        let (path, text) = self.source(uri)?;
+    /// The unclosed call `callee(` (or `callee<T>(`) around `off`, using pre-lexed tokens.
+    pub(super) fn call_at_tokens(
+        &self,
+        path: &Path,
+        text: &str,
+        all_toks: &[Token],
+        off: usize,
+    ) -> Option<CallCtx> {
         // the unclosed `(` before the cursor and the commas at its level
-        let (toks, _) = crate::lexer::lex_all(&text, 0, 0);
-        let toks: Vec<&Token> = (toks.iter())
+        let toks: Vec<&Token> = (all_toks.iter())
             .take_while(|t| t.span.end as usize <= off)
             .collect();
         let (open, commas) = unclosed(&toks).filter(|&(i, _)| toks[i].tok == Tok::LParen)?;
@@ -66,8 +70,8 @@ impl Server {
             documentation = Some(b.doc.to_string());
             (format!("@{name}"), b.sig(), vec![])
         } else {
-            let a = self.analyses.get(&path)?;
-            let fid = a.file_id(&path);
+            let a = self.analyses.get(path)?;
+            let fid = a.file_id(path);
             let target_file = module
                 .and_then(|m| a.imports.get(m))
                 .and_then(|mp| a.file_id(mp));
@@ -128,9 +132,10 @@ impl Server {
 
     pub(super) fn signature_help(&self, p: SignatureHelpParams) -> Option<SignatureHelp> {
         let pp = p.text_document_position_params;
-        let (_, text) = self.source(&pp.text_document.uri)?;
+        let (path, text) = self.source(&pp.text_document.uri)?;
         let off = super::pos_to_offset(&text, pp.position);
-        let c = self.call_at(&pp.text_document.uri, off)?;
+        let (toks, _) = crate::lexer::lex_all(&text, 0, 0);
+        let c = self.call_at_tokens(&path, &text, &toks, off)?;
         let (label, ranges) = c.sig.label(&c.name);
         let parameters = (ranges.into_iter().enumerate())
             .map(|(i, (s, e))| ParameterInformation {
@@ -160,8 +165,14 @@ impl Server {
 
     /// A function literal for an argument whose parameter is a function: in
     /// `map<int, str>(xs, |`, `fn(int i) str { ... }`.
-    pub(super) fn fn_literal_items(&self, uri: &Uri, off: usize) -> Vec<CompletionItem> {
-        let Some(c) = self.call_at(uri, off) else {
+    pub(super) fn fn_literal_items(
+        &self,
+        path: &Path,
+        text: &str,
+        toks: &[Token],
+        off: usize,
+    ) -> Vec<CompletionItem> {
+        let Some(c) = self.call_at_tokens(path, text, toks, off) else {
             return vec![];
         };
         let Some((Some(fty @ TypeExpr::Fn(ps, ret, _)), _)) = c.sig.params.get(c.arg as usize)

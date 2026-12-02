@@ -274,13 +274,9 @@ pub(crate) fn pure(p: &Program, e: &Expr) -> bool {
 }
 
 fn pat_pure(p: &Program, pt: &Pat) -> bool {
-    match pt {
-        Pat::Wild | Pat::Bind(_) => true,
-        Pat::Value(e) | Pat::Cond(e) => pure(p, e),
-        Pat::Tuple(ps) | Pat::Struct(ps) | Pat::Array(ps) | Pat::Variant(_, ps) => {
-            ps.iter().all(|pt| pat_pure(p, pt))
-        }
-    }
+    let mut ok = true;
+    pt.for_each_expr(&mut |e| ok &= pure(p, e));
+    ok
 }
 
 struct Prune<'a> {

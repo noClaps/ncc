@@ -204,13 +204,16 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// Precedence of comparison operators (`==`, `!=`, `<`, `>`, `<=`, `>=`, `in`).
+    pub const COMPARE_PREC: u8 = 3;
+
     /// Precedence of a binary operator: higher binds tighter.
     pub fn prec(self) -> u8 {
         use BinOp::*;
         match self {
             Or => 1,
             And => 2,
-            Eq | Ne | Lt | Gt | Le | Ge | In => 3,
+            Eq | Ne | Lt | Gt | Le | Ge | In => Self::COMPARE_PREC,
             Concat => 4,
             BitOr => 5,
             BitXor => 6,
@@ -754,6 +757,11 @@ pub mod visit {
                 expr_spans(a, out);
                 expr_spans(b, out);
             }
+            E::Slice(base, lo, hi) => {
+                expr_spans(base, out);
+                expr_spans(lo, out);
+                expr_spans(hi, out);
+            }
             E::Call(c, args) => {
                 expr_spans(c, out);
                 args.iter().for_each(|a| expr_spans(a, out));
@@ -813,7 +821,15 @@ pub mod visit {
                     }
                 }
             }
-            _ => {}
+            E::Int(..)
+            | E::Float(_)
+            | E::Char(_)
+            | E::Bool(_)
+            | E::None
+            | E::Ident(_)
+            | E::Wildcard
+            | E::Dollar
+            | E::Error => {}
         }
     }
 }

@@ -58,15 +58,13 @@ pub fn run(p: &mut Program) -> bool {
         {
             continue;
         }
-        let locals = &mut p.funcs[main].locals;
-        map.insert(g, locals.len());
-        locals.push(Local {
-            name: gl.name.clone(),
-            ty: gl.ty,
-            mutable: gl.mutable,
-            kind: LocalKind::Normal,
-            boxed: false,
-        });
+        let l = super::util::fresh_local(
+            &mut p.funcs[main].locals,
+            gl.name.clone(),
+            gl.ty,
+            gl.mutable,
+        );
+        map.insert(g, l);
     }
     if map.is_empty() {
         return false;
@@ -145,24 +143,12 @@ fn expr(e: &mut Expr, map: &HashMap<GlobalId, LocalId>) {
         EK::If(i) => {
             for arm in &mut i.arms {
                 for pt in &mut arm.patterns {
-                    pat(pt, map);
+                    pt.for_each_expr_mut(&mut |x| expr(x, map));
                 }
                 block(&mut arm.body, map);
             }
         }
         EK::Catch(_, _, b, _) | EK::Else(_, Fallback::Block(b, _)) => block(b, map),
         _ => {}
-    }
-}
-
-fn pat(p: &mut Pat, map: &HashMap<GlobalId, LocalId>) {
-    match p {
-        Pat::Wild | Pat::Bind(_) => {}
-        Pat::Value(e) | Pat::Cond(e) => expr(e, map),
-        Pat::Tuple(ps) | Pat::Struct(ps) | Pat::Array(ps) | Pat::Variant(_, ps) => {
-            for p in ps {
-                pat(p, map);
-            }
-        }
     }
 }

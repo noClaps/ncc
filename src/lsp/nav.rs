@@ -77,7 +77,7 @@ impl Server {
 
     /// Import paths to update when `.nc` files are renamed.
     pub(super) fn will_rename_files(&self, p: RenameFilesParams) -> Option<WorkspaceEdit> {
-        let mut changes: std::collections::HashMap<Uri, Vec<TextEdit>> = Default::default();
+        let mut edits = Vec::new();
         for f in &p.files {
             let path = |u: &str| uri_to_path(&u.parse().ok()?);
             let (Some(old), Some(new)) = (path(&f.old_uri), path(&f.new_uri)) else {
@@ -116,15 +116,12 @@ impl Server {
                         && let Some(s) = quoted_at(&text, im.span, &im.path)
                     {
                         let edit = TextEdit::new(range(&text, s, s + im.path.len()), path);
-                        changes.entry(path_to_uri(importer)).or_default().push(edit);
+                        edits.push((path_to_uri(importer), edit));
                     }
                 }
             }
         }
-        (!changes.is_empty()).then(|| WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        })
+        (!edits.is_empty()).then(|| super::workspace_edits(edits))
     }
 
     /// "N references" above each module-level function, struct, enum and type, using the
@@ -359,18 +356,20 @@ impl Server {
             }
         }
         // `@embed("./file")`
-        let mut from = 0;
-        while let Some(i) = text[from..].find("@embed(\"") {
-            let s = from + i + "@embed(\"".len();
-            let Some(len) = text[s..].find('"') else {
-                break;
-            };
-            let lit = &text[s..s + len];
-            if let Some(target) = resolve_relative(&dir, lit) {
-                out.push(link(&text, s, s + len, &target));
+        walk(&module, &mut |n| {
+            if let Node::Expr(e) = n
+                && let crate::ast::ExprKind::Builtin(name, _, args) = &e.kind
+                && name == "embed"
+                && let [arg] = args.as_slice()
+                && let crate::ast::ExprKind::Str(segs) = &arg.kind
+                && let [crate::ast::StrSeg::Lit(lit)] = segs.as_slice()
+                && arg.span.end > arg.span.start + 1
+                && let Some(target) = resolve_relative(&dir, lit)
+            {
+                let (s, e) = (arg.span.start as usize + 1, arg.span.end as usize - 1);
+                out.push(link(&text, s, e, &target));
             }
-            from = s + len;
-        }
+        });
         Some(out)
     }
 }
@@ -454,9 +453,9 @@ pub(super) fn relative_base<'p>(dir: &Path, path: &'p str) -> Option<(PathBuf, &
 }
 
 /// Resolve `./x`, `../x` or `.../x` like `@embed` does.
-pub fn resolve_relative(dir: &Path, path: &str) -> Option<PathBuf> {
-    let (base, rel) = relative_base(dir, path)?;
-    Some(base.join(rel)).filter(|p| p.is_file())
+fn resolve_relative(dir: &Path, path: &str) -> Option<PathBuf> {
+    crate::modules::resolve_prefixed_path(dir, path, || crate::modules::find_root(dir))
+        .filter(|p| p.is_file())
 }
 
 #[cfg(test)]
