@@ -195,7 +195,14 @@ impl Server {
         }
         let mut toks: Vec<(usize, usize, u32, u32)> = Vec::new();
         let (lexed, _, comments) = crate::lexer::lex_with_comments(&text, 0, 0);
-        classify(&text, &lexed, &resolved, &ast_info.toks, &aliases, &mut toks);
+        classify(
+            &text,
+            &lexed,
+            &resolved,
+            &ast_info.toks,
+            &aliases,
+            &mut toks,
+        );
         for (s, e) in comments {
             let mods = if text[s..e].starts_with("///") {
                 M_DOCUMENTATION
@@ -224,10 +231,7 @@ impl Server {
             // tokens may not span lines
             let mut start = s;
             for piece in text[s..e].split_inclusive('\n') {
-                let len = piece
-                    .trim_end_matches(['\r', '\n'])
-                    .encode_utf16()
-                    .count() as u32;
+                let len = piece.trim_end_matches(['\r', '\n']).encode_utf16().count() as u32;
                 let pos = lines.pos(start);
                 start += piece.len();
                 if len == 0 {
@@ -317,8 +321,7 @@ impl<'a> AstTokens<'a> {
             } else {
                 tps.insert(p.name.as_str());
                 self.set(p.span.start, TYPE_PARAMETER, M_DECLARATION);
-                self.generic_defs
-                    .insert(p.span.start, (TYPE_PARAMETER, 0));
+                self.generic_defs.insert(p.span.start, (TYPE_PARAMETER, 0));
             }
         }
         self.type_params.push(tps);
