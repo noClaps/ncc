@@ -8,7 +8,7 @@ repository = "https://github.com/noClaps/ncc"
 
 [grammars.nc]
 repository = "https://github.com/noClaps/ncc"
-rev = "e27feef168e1bad2757ecf7bae80726e4301b534"
+rev = "083ffb02cac47428ed3c40102d29a35006bd55c3"
 path = "tooling/tree-sitter-nc"
 
 [language_servers.ncc]
