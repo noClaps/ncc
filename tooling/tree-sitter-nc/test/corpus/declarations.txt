@@ -1,210 +1,14 @@
 ========================================
-Variables and shadowing
-========================================
-
-int a = 1
-mut int b = 2
-str a = "hi"
-_ = hello()
-
-----------------------------------------
-
-(source_file
-  (variable_declaration
-    (declaration_target
-      (primitive_type)
-      (identifier))
-    (integer))
-  (variable_declaration
-    (mutable)
-    (declaration_target
-      (primitive_type)
-      (identifier))
-    (integer))
-  (variable_declaration
-    (declaration_target
-      (primitive_type)
-      (identifier))
-    (string
-      (string_content)))
-  (assignment
-    (discard_pattern)
-    (call_expression
-      (identifier)
-      (arguments))))
-
-========================================
-Tuple destructuring
-========================================
-
-int a, (int, int) b = vals
-
-----------------------------------------
-
-(source_file
-  (variable_declaration
-    (declaration_target
-      (primitive_type)
-      (identifier))
-    (declaration_target
-      (tuple_type
-        (primitive_type)
-        (primitive_type))
-      (identifier))
-    (identifier)))
-
-========================================
-Mutex and future declarations
-========================================
-
-mutex int[] numbers = [1, 2, 3]
-fut int! f = async work(1)
-
-----------------------------------------
-
-(source_file
-  (variable_declaration
-    (mutex)
-    (declaration_target
-      (array_type
-        (primitive_type))
-      (identifier))
-    (array_expression
-      (integer)
-      (integer)
-      (integer)))
-  (variable_declaration
-    (declaration_target
-      (future_type
-        (error_union_type
-          (primitive_type)))
-      (identifier))
-    (async_expression
-      (call_expression
-        (identifier)
-        (arguments
-          (integer))))))
-
-========================================
-Types
-========================================
-
-int[]? a = none
-int?[] b = [none]
-int[5] c = [1, 2, 3, 4, 5]
-[str]float m = ["a": 1.0, "b": 2.0,]
-(fn(int, int) int) op = add
-Matrix<int> mat = Matrix<int>{.rows = 2, .data = [1]}
-math.Point p = math.Point{.x = 1, .y = 2}
-void! v = f()
-
-----------------------------------------
-
-(source_file
-  (variable_declaration
-    (declaration_target
-      (optional_type
-        (array_type
-          (primitive_type)))
-      (identifier))
-    (none))
-  (variable_declaration
-    (declaration_target
-      (array_type
-        (optional_type
-          (primitive_type)))
-      (identifier))
-    (array_expression
-      (none)))
-  (variable_declaration
-    (declaration_target
-      (array_type
-        (primitive_type)
-        (integer))
-      (identifier))
-    (array_expression
-      (integer)
-      (integer)
-      (integer)
-      (integer)
-      (integer)))
-  (variable_declaration
-    (declaration_target
-      (map_type
-        (primitive_type)
-        (primitive_type))
-      (identifier))
-    (map_expression
-      (map_entry
-        (string
-          (string_content))
-        (float))
-      (map_entry
-        (string
-          (string_content))
-        (float))))
-  (variable_declaration
-    (declaration_target
-      (function_type
-        (parameter_list
-          (parameter
-            (primitive_type))
-          (parameter
-            (primitive_type)))
-        (primitive_type))
-      (identifier))
-    (identifier))
-  (variable_declaration
-    (declaration_target
-      (generic_type
-        (type_identifier)
-        (type_arguments
-          (primitive_type)))
-      (identifier))
-    (struct_expression
-      (generic_expression
-        (identifier)
-        (type_arguments
-          (primitive_type)))
-      (field_initializer
-        (field_identifier)
-        (integer))
-      (field_initializer
-        (field_identifier)
-        (array_expression
-          (integer)))))
-  (variable_declaration
-    (declaration_target
-      (qualified_type
-        (identifier)
-        (type_identifier))
-      (identifier))
-    (struct_expression
-      (field_expression
-        (identifier)
-        (field_identifier))
-      (field_initializer
-        (field_identifier)
-        (integer))
-      (field_initializer
-        (field_identifier)
-        (integer))))
-  (variable_declaration
-    (declaration_target
-      (error_union_type
-        (primitive_type))
-      (identifier))
-    (call_expression
-      (identifier)
-      (arguments))))
-
-========================================
 Struct, enum and type declarations
 ========================================
 
-pub struct Matrix<type T> {
+pub struct Matrix<type T, uint N> {
   uint rows
-  T[] data
+  T[N + 1] data
+  [str]float weights
+  (fn(int) str) format
+  math.Point<int>[]? origin
+  fut int! pending
 }
 
 enum Node {
@@ -213,128 +17,141 @@ enum Node {
   Text(str)
 }
 
-type CustomStr = str
+pub type CustomStr = str[]?
+[str]int m = ["a": 1]
 
 ----------------------------------------
 
 (source_file
   (struct_declaration
     (visibility)
-    (type_identifier)
-    (type_parameters
-      (type_identifier))
-    (field_declaration
-      (primitive_type)
-      (field_identifier))
-    (field_declaration
-      (array_type
-        (type_identifier))
-      (field_identifier)))
-  (enum_declaration
-    (type_identifier)
-    (enum_member
+    name: (identifier)
+    (angles
       (identifier)
-      (array_type
-        (type_identifier)))
-    (enum_member
+      (identifier)
       (identifier))
-    (enum_member
+    (field_declaration
       (identifier)
-      (primitive_type)))
+      name: (identifier))
+    (field_declaration
+      (identifier)
+      (brackets
+        (identifier))
+      name: (identifier))
+    (field_declaration
+      (brackets
+        (identifier))
+      (identifier)
+      name: (identifier))
+    (field_declaration
+      (parens
+        (parens
+          (identifier))
+        (identifier))
+      name: (identifier))
+    (field_declaration
+      (identifier)
+      (identifier)
+      (angles
+        (identifier))
+      (brackets)
+      name: (identifier))
+    (field_declaration
+      (identifier)
+      name: (identifier)))
+  (enum_declaration
+    name: (identifier)
+    (enum_member
+      name: (identifier)
+      (parens
+        (identifier)
+        (brackets)))
+    (enum_member
+      name: (identifier))
+    (enum_member
+      name: (identifier)
+      (parens
+        (identifier))))
   (type_declaration
-    (type_identifier)
-    (primitive_type)))
+    (visibility)
+    name: (identifier)
+    (identifier)
+    (brackets))
+  (brackets
+    (identifier))
+  (identifier)
+  (identifier)
+  (brackets
+    (string
+      (string_content))))
 
 ========================================
-Functions
+Functions, nested functions and non-declarations
 ========================================
 
 pub fn map<type T, type U>(T[] arr, (fn(T) U) apply) U[] {
+  fn helper(int x) int {
+    return x
+  }
+  fn f = fn(int a) int { return a }
   return []
-}
-
-fn add_throws(int a, int b) int! {
-  throw "overflow"
 }
 
 fn nothing() ! {
 }
 
-fn add = fn(int a, int b) int {
-  return a + b
-}
+pub int count = 1
 
 ----------------------------------------
 
 (source_file
   (function_declaration
     (visibility)
-    (identifier)
-    (type_parameters
-      (type_identifier)
-      (type_identifier))
-    (parameter_list
-      (parameter
-        (array_type
-          (type_identifier))
-        (identifier))
-      (parameter
-        (function_type
-          (parameter_list
-            (parameter
-              (type_identifier)))
-          (type_identifier))
-        (identifier)))
-    (array_type
-      (type_identifier))
-    (block
-      (return_statement
-        (array_expression))))
-  (function_declaration
-    (identifier)
-    (parameter_list
-      (parameter
-        (primitive_type)
-        (identifier))
-      (parameter
-        (primitive_type)
-        (identifier)))
-    (error_union_type
-      (primitive_type))
-    (block
-      (throw_statement
-        (string
-          (string_content)))))
-  (function_declaration
-    (identifier)
-    (parameter_list)
-    (error_union_type)
-    (block))
-  (function_variable
-    (identifier)
-    (function_literal
-      (parameter_list
-        (parameter
-          (primitive_type)
+    name: (identifier)
+    (angles
+      (identifier)
+      (identifier))
+    (parens
+      (identifier)
+      (brackets)
+      (identifier)
+      (parens
+        (parens
           (identifier))
-        (parameter
-          (primitive_type)
+        (identifier))
+      (identifier))
+    (identifier)
+    (brackets)
+    body: (block
+      (function_declaration
+        name: (identifier)
+        (parens
+          (identifier)
+          (identifier))
+        (identifier)
+        body: (block
+          (identifier)
           (identifier)))
-      (primitive_type)
+      (identifier)
+      (parens
+        (identifier)
+        (identifier))
+      (identifier)
       (block
-        (return_statement
-          (binary_expression
-            (identifier)
-            (identifier)))))))
+        (identifier)
+        (identifier))
+      (identifier)
+      (brackets)))
+  (function_declaration
+    name: (identifier)
+    (parens)
+    body: (block))
+  (identifier)
+  (identifier))
 
 ========================================
-Imports, externs and tests
+Externs and tests
 ========================================
-
-import {
-  "./lib/math" as math
-  "std/os" as os
-}
 
 extern "runtime/io.c" as raw_io {
   fn write(int fd, byte[] data) int! = "__nc_v1_write"
@@ -347,110 +164,23 @@ test "passing test" {
 ----------------------------------------
 
 (source_file
-  (import_declaration
-    (import_spec
-      (string
-        (string_content))
-      (identifier))
-    (import_spec
-      (string
-        (string_content))
-      (identifier)))
   (extern_declaration
-    (string
+    path: (string
       (string_content))
-    (identifier)
+    alias: (identifier)
     (extern_function
+      name: (identifier)
+      (parens
+        (identifier)
+        (identifier)
+        (identifier)
+        (brackets)
+        (identifier))
       (identifier)
-      (parameter_list
-        (parameter
-          (primitive_type)
-          (identifier))
-        (parameter
-          (array_type
-            (primitive_type))
-          (identifier)))
-      (error_union_type
-        (primitive_type))
-      (string
+      symbol: (string
         (string_content))))
   (test_declaration
-    (string
+    name: (string
       (string_content))
-    (block
-      (assert_statement
-        (binary_expression
-          (binary_expression
-            (integer)
-            (integer))
-          (integer))))))
-
-================================================================================
-Generic constants
-================================================================================
-
-fn split<type T, uint N, uint M>(T[N + M] arr) (T[N], T[M]) {
-  return f<T, 2 * (N - 1)>(arr)
-}
-Vec<int, 3> v = x
-int[N] a = y
-
---------------------------------------------------------------------------------
-
-(source_file
-  (function_declaration
-    (identifier)
-    (type_parameters
-      (type_identifier)
-      (constant_parameter
-        (primitive_type)
-        (identifier))
-      (constant_parameter
-        (primitive_type)
-        (identifier)))
-    (parameter_list
-      (parameter
-        (array_type
-          (type_identifier)
-          (constant_expression
-            (identifier)
-            (identifier)))
-        (identifier)))
-    (tuple_type
-      (array_type
-        (type_identifier)
-        (identifier))
-      (array_type
-        (type_identifier)
-        (identifier)))
-    (block
-      (return_statement
-        (call_expression
-          (generic_expression
-            (identifier)
-            (type_arguments
-              (type_identifier)
-              (constant_expression
-                (integer)
-                (constant_expression
-                  (constant_expression
-                    (identifier)
-                    (integer))))))
-          (arguments
-            (identifier))))))
-  (variable_declaration
-    (declaration_target
-      (generic_type
-        (type_identifier)
-        (type_arguments
-          (primitive_type)
-          (integer)))
-      (identifier))
-    (identifier))
-  (variable_declaration
-    (declaration_target
-      (array_type
-        (primitive_type)
-        (identifier))
-      (identifier))
-    (identifier)))
+    body: (block
+      (identifier))))

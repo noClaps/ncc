@@ -1,21 +1,19 @@
 # tree-sitter-nc
 
-A [tree-sitter](https://tree-sitter.github.io/) grammar for the NC programming language
-described in [`docs/syntax`](../../docs/syntax).
+A minimal structural [tree-sitter](https://tree-sitter.github.io/) grammar for the NC
+programming language.
 
-## Notes
+## Design
 
-The language rules this grammar follows, such as
-[operator precedence](../../docs/design-updates.md#operators) and
-[line breaks in expressions](../../docs/design-updates.md#line-breaks-in-expressions), are in
-[`docs/design-updates.md`](../../docs/design-updates.md). Where the grammar differs:
+Syntax and semantic highlighting are handled by `ncc lsp` via LSP semantic tokens
+([`src/lsp/hints.rs`](../../src/lsp/hints.rs)). This grammar intentionally keeps only
+what editors require synchronously from a parse tree:
 
-- It accepts a newline right after a binary operator even outside brackets, which the
-  compiler rejects. The leniency is harmless for highlighting.
-- Generic arguments must touch the name (`map<int, str>(...)`, `Matrix<int>`), which is
-  how they are told apart from a `<` comparison.
-- `if` patterns are parsed as expressions: `_`, literals, tuples, arrays, struct literals
-  and enum constructors.
+- comments, chars, and single-line / multiline strings (including escapes and
+  interpolations) for string/comment scope detection and safe nesting;
+- balanced `{ }`, `( )` and `[ ]` groups for bracket matching and indentation;
+- declaration skeletons (`fn`, `struct`, `enum`, `type`, `extern`, `test`) for outlines,
+  tags and runnable tests.
 
 ## Development
 
@@ -25,4 +23,4 @@ tree-sitter test       # corpus tests (test/corpus) and highlight tests (test/hi
 tree-sitter parse file.nc
 ```
 
-Queries: `queries/highlights.scm`, `queries/locals.scm` and `queries/tags.scm`.
+Queries: `queries/highlights.scm` and `queries/tags.scm`.

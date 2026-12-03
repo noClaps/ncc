@@ -2285,3 +2285,119 @@ fn function_value_completion() {
 
     s.finish();
 }
+
+#[test]
+fn full_semantic_tokens() {
+    let mut s = Session::start("full_tokens");
+    let src = "\
+// plain comment
+/// doc comment
+fn first<type T, uint N>(T[N] xs) T {
+  @println(\"n={N} \\n \\{ok}\", '\\u{41}', xs.len, xs[$])
+  rows: for x in xs {
+    if {
+      false -> { continue :rows }
+      _ -> { break :rows }
+    }
+    _ = x
+  }
+  return xs[0]
+}
+int out = first<int, 2>([1, 2])
+@println(out)
+";
+    let diags = s.open(src);
+    assert!(diags.iter().all(|d| d["severity"] != 1), "{diags:?}");
+
+    let decode = |t: Value| {
+        let data: Vec<u64> = t["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap())
+            .collect();
+        let (mut line, mut col) = (0u64, 0u64);
+        let mut out = Vec::new();
+        for c in data.chunks(5) {
+            if c[0] > 0 {
+                line += c[0];
+                col = c[1];
+            } else {
+                col += c[1];
+            }
+            if let Some(&(pl, pc, plen, _, _)) = out.last() {
+                assert!(
+                    (line, col) >= (pl, pc + plen),
+                    "overlapping tokens: prev=({pl},{pc},+{plen}) cur=({line},{col})"
+                );
+            }
+            out.push((line, col, c[2], c[3], c[4]));
+        }
+        out
+    };
+
+    let toks = decode(s.req("textDocument/semanticTokens/full", json!({})));
+    let tok = |needle: &str, off: usize| {
+        let p = at(src, needle, 0, off);
+        let (l, c) = (
+            p["line"].as_u64().unwrap(),
+            p["character"].as_u64().unwrap(),
+        );
+        *toks
+            .iter()
+            .find(|t| t.0 == l && t.1 == c)
+            .unwrap_or_else(|| panic!("no token for {needle}@{off} ({l}:{c}) in {toks:?}"))
+    };
+
+    // Legend indexes: 7 variable, 8 property, 10 comment, 11 string, 14 operator,
+    // 15 typeParameter, 16 label, 17 escapeSequence, 18 punctuation.
+    // Modifiers: 1 declaration, 2 readonly, 4 defaultLibrary, 8 documentation.
+    assert_eq!((tok("// plain", 0).3, tok("// plain", 0).4), (10, 0));
+    assert_eq!((tok("/// doc", 0).3, tok("/// doc", 0).4), (10, 8));
+    assert_eq!((tok("type T", 5).3, tok("type T", 5).4), (15, 1));
+    assert_eq!((tok("T[N]", 0).3, tok("T[N]", 0).4), (15, 0));
+    assert_eq!((tok(") T {", 2).3, tok(") T {", 2).4), (15, 0));
+    assert_eq!((tok("uint N", 5).3, tok("uint N", 5).4), (7, 3));
+    assert_eq!((tok("T[N]", 2).3, tok("T[N]", 2).4), (7, 2));
+    assert_eq!((tok("{N}", 1).3, tok("{N}", 1).4), (7, 2));
+    // interpolation braces are punctuation; escapes inside strings and chars are escapeSequence
+    assert_eq!(tok("{N}", 0).3, 18);
+    assert_eq!(tok("{N}", 2).3, 18);
+    assert_eq!(tok("\\n", 0).3, 17);
+    assert_eq!(tok("\\{ok}", 0).3, 17);
+    assert_eq!(tok("\\u{41}", 0).3, 17);
+    assert_eq!(tok("'\\u{41}'", 0).3, 11);
+    // built-in `.len`, `$`, `_`, operators and punctuation
+    assert_eq!((tok("xs.len", 3).3, tok("xs.len", 3).4), (8, 4));
+    assert_eq!((tok("xs[$]", 3).3, tok("xs[$]", 3).4), (7, 4));
+    assert_eq!((tok("_ ->", 0).3, tok("_ ->", 0).4), (7, 4));
+    assert_eq!(tok("->", 0).3, 14);
+    assert_eq!(tok("int out =", 8).3, 14);
+    assert_eq!(tok("xs.len", 2).3, 18);
+    assert_eq!(tok("xs[0]", 2).3, 18);
+    // labels: declaration and references
+    assert_eq!((tok("rows: for", 0).3, tok("rows: for", 0).4), (16, 1));
+    assert_eq!((tok(":rows }", 1).3, tok(":rows }", 1).4), (16, 0));
+    assert_eq!((tok("break :rows", 7).3, tok("break :rows", 7).4), (16, 0));
+
+    // Even when typechecking fails, AST fallback still classifies declarations and types
+    let broken = "struct Foo {\n  Bar x\n}\n";
+    s.change(broken);
+    let btoks = decode(s.req("textDocument/semanticTokens/full", json!({})));
+    let btok = |needle: &str| {
+        let p = at(broken, needle, 0, 0);
+        let (l, c) = (
+            p["line"].as_u64().unwrap(),
+            p["character"].as_u64().unwrap(),
+        );
+        *btoks
+            .iter()
+            .find(|t| t.0 == l && t.1 == c)
+            .unwrap_or_else(|| panic!("no token for {needle} in {btoks:?}"))
+    };
+    assert_eq!((btok("Foo").3, btok("Foo").4), (2, 1));
+    assert_eq!(btok("Bar").3, 1);
+    assert_eq!((btok("x").3, btok("x").4), (8, 1));
+
+    s.finish();
+}

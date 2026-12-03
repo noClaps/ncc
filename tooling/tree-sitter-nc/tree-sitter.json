@@ -9,7 +9,6 @@
       "file-types": ["nc"],
       "injection-regex": "^nc$",
       "highlights": ["queries/highlights.scm"],
-      "locals": ["queries/locals.scm"],
       "tags": ["queries/tags.scm"]
     }
   ],

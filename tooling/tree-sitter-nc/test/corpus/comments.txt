@@ -2,7 +2,7 @@
 Comments
 ========================================
 
-// a comment
+// a comment with { and "
 /// a doc comment
 int a = 2 // trailing
 
@@ -11,9 +11,47 @@ int a = 2 // trailing
 (source_file
   (comment)
   (comment)
-  (variable_declaration
-    (declaration_target
-      (primitive_type)
-      (identifier))
-    (integer))
+  (identifier)
+  (identifier)
   (comment))
+
+========================================
+Strings, chars and interpolations
+========================================
+
+_ = ['a', '\n', '\u{1F36A}', '{', '"']
+@println("value: {5 + 2} and \{escaped} \"quoted\"")
+str m = """
+  Hello {name}
+  """
+
+----------------------------------------
+
+(source_file
+  (identifier)
+  (brackets
+    (char)
+    (char
+      (escape_sequence))
+    (char
+      (escape_sequence))
+    (char)
+    (char))
+  (identifier)
+  (parens
+    (string
+      (string_content)
+      (interpolation)
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (escape_sequence)))
+  (identifier)
+  (identifier)
+  (multiline_string
+    (string_content)
+    (interpolation
+      (identifier))
+    (string_content)))

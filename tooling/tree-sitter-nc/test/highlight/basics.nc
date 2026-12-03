@@ -1,25 +1,20 @@
-pub fn add(int a, int b) int {
-// <- keyword.modifier
-//  ^ keyword.function
-//     ^ function
-//         ^ type.builtin
-//             ^ variable.parameter
-  return a + b
-  // <- keyword.function
-  //       ^ operator
-}
+// line comment
+// <- comment
 
-mut str name = "nc {1 + 2}"
-// <- keyword.modifier
+/// doc comment
+// <- comment.documentation
+
+mut str name = "nc {1 + 2} \n"
 //              ^ string
-//                  ^ number
+//                 ^ punctuation.special
+//                       ^ punctuation.special
+//                         ^ string.escape
 
-Status s = Status.Done
-// <- type
-//                 ^ property
+char ch = '\n'
+//        ^ character
+//         ^ string.escape
 
-@println(add(1, 2), true, none)
-// <- function.builtin
-//       ^ function.call
-//                  ^ boolean
-//                        ^ constant.builtin
+str multi = """
+  hello {name}
+  """
+// ^ string
