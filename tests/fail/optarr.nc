@@ -1,2 +1,2 @@
-// expect: cannot use `none` as `int`, which is not optional
+// expect: I cannot use `none` as `int`, because `int` is not an optional type.
 int[]? arr = [none]

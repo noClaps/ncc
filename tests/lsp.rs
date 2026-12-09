@@ -327,7 +327,13 @@ fn language_server() {
         diags[0]["message"]
             .as_str()
             .unwrap()
-            .contains("expected `int`, found `str`")
+            .contains("I expected `int`, but found `str`.")
+    );
+    assert!(
+        diags[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("This expression has type:\n\n    str\n\nBut it needs to be:\n\n    int")
     );
     assert_eq!(diags[0]["range"]["start"], pos(0, 8));
 
@@ -989,9 +995,9 @@ fn diagnostics_and_code_actions() {
     assert_eq!(
         msgs,
         [
-            "unused import `util`",
-            "unused parameter `unused`; prefix the name with `_` if this is intended",
-            "unused variable `also`; prefix the name with `_` if this is intended"
+            "The imported module `util` is never used.\n\nHint: Remove this import if it is no longer needed.",
+            "The parameter `unused` is never used.\n\nHint: Prefix the name with `_` (`_unused`) if leaving it unused is intentional.",
+            "The variable `also` is never used.\n\nHint: Prefix the name with `_` (`_also`) if leaving it unused is intentional."
         ],
         "{diags:?}"
     );
@@ -2110,10 +2116,7 @@ fn generic_bodies() {
     let diags = s.open(src);
     // only the unused-function warnings: nothing from checking the bodies with placeholders
     assert!(
-        diags.iter().all(|d| d["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("unused function")),
+        diags.iter().all(|d| d["code"] == "unused-function"),
         "{diags:?}"
     );
     let hover = |s: &mut Session, needle: &str, nth: usize| {
@@ -2398,6 +2401,78 @@ int out = first<int, 2>([1, 2])
     assert_eq!((btok("Foo").3, btok("Foo").4), (2, 1));
     assert_eq!(btok("Bar").3, 1);
     assert_eq!((btok("x").3, btok("x").4), (8, 1));
+
+    s.finish();
+}
+
+#[test]
+fn elm_style_diagnostics_and_related_info() {
+    let mut s = Session::start("elm-diags");
+
+    // 1. Typo suggestion in LSP message
+    let diags = s.open("int total = 42\nint x = totla + 1\n@println(x)\n");
+    let d = diags
+        .iter()
+        .find(|d| d["code"] == "unknown-name")
+        .expect("unknown-name diagnostic");
+    let msg = d["message"].as_str().unwrap();
+    assert!(msg.contains("Maybe you meant `total`?"), "{msg}");
+
+    // 2. Immutable variable assignment carries relatedInformation pointing to its declaration
+    let diags = s.change("int count = 1\ncount = 2\n");
+    let d = diags
+        .iter()
+        .find(|d| d["code"] == "immutable")
+        .expect("immutable diagnostic");
+    let msg = d["message"].as_str().unwrap();
+    assert!(msg.contains("Hint: Declare `count` with `mut`"), "{msg}");
+    let rel = d["relatedInformation"]
+        .as_array()
+        .expect("expected relatedInformation");
+    assert_eq!(rel.len(), 1, "{d}");
+    assert_eq!(rel[0]["location"]["range"]["start"]["line"], 0, "{rel:?}");
+    assert!(
+        rel[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("declared without `mut`"),
+        "{rel:?}"
+    );
+
+    // 3. Non-exhaustive enum `if` lists missing variants and links the enum definition
+    let diags = s.change(
+        "enum Color {\n  Red\n  Green\n  Blue\n}\nColor c = Color.Red\nif c {\n  Color.Red -> {}\n}\n",
+    );
+    let d = diags
+        .iter()
+        .find(|d| d["code"] == "not-exhaustive")
+        .expect("not-exhaustive diagnostic");
+    let msg = d["message"].as_str().unwrap();
+    assert!(
+        msg.contains("Color.Green") && msg.contains("Color.Blue"),
+        "{msg}"
+    );
+    let rel = d["relatedInformation"]
+        .as_array()
+        .expect("expected relatedInformation");
+    assert_eq!(rel[0]["location"]["range"]["start"]["line"], 0, "{rel:?}");
+
+    // 4. Function arity mismatch links the function definition
+    let diags =
+        s.change("fn add(int a, int b) int {\n  return a + b\n}\nint x = add(1)\n@println(x)\n");
+    let d = diags
+        .iter()
+        .find(|d| {
+            d["message"]
+                .as_str()
+                .unwrap()
+                .contains("expects 2 arguments")
+        })
+        .expect("arity diagnostic");
+    let rel = d["relatedInformation"]
+        .as_array()
+        .expect("expected relatedInformation");
+    assert_eq!(rel[0]["location"]["range"]["start"]["line"], 0, "{rel:?}");
 
     s.finish();
 }

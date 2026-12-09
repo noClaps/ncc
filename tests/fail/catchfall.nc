@@ -1,4 +1,4 @@
-// expect: the `catch` block must provide a value with `break <value>` or leave the scope (`return`, `throw`, ...)
+// expect: This `catch` block can finish without producing a value.
 fn f() int! {
   return 1
 }

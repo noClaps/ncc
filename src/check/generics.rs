@@ -36,7 +36,7 @@ impl Checker {
         }
         let (params, ret) = self
             .resolve_sig(&f.sig, m, &tp)
-            .map_err(|d| self.in_instance(d, &f.sig.name, &args))?;
+            .map_err(|d| self.in_instance(d, &f.sig.name, &args, span))?;
         let id = self.reserve_decl(&f.sig, params, ret);
         self.fn_insts.insert(key, id);
         // generic bodies are type-checked at instantiation; check right away so that errors
@@ -52,7 +52,7 @@ impl Checker {
             tparams: tp,
         });
         for d in &mut self.errors[before..] {
-            d.msg = format!("{} (in instantiation `{inst}`)", d.msg);
+            d.push_related(span, format!("In instantiation `{inst}` here"));
         }
         Ok(id)
     }
@@ -67,27 +67,35 @@ impl Checker {
         span: Span,
     ) -> Result<(Vec<TyId>, HashMap<String, TyId>)> {
         if params.len() != args.len() {
-            return err(
+            let noun = if params.len() == 1 {
+                "generic argument"
+            } else {
+                "generic arguments"
+            };
+            return Err(Diag::new(
                 span,
                 format!(
-                    "`{name}` expects {} generic argument(s), found {}",
+                    "`{name}` expects {} {noun}, but got {}.",
                     params.len(),
                     args.len()
                 ),
-            );
+            )
+            .with_title("GENERIC ARGUMENT MISMATCH"));
         }
         let mut out = Vec::new();
         let mut tp = HashMap::new();
         for (p, a) in params.iter().zip(args) {
             let a = match (&p.konst, self.types.kind(a).clone()) {
                 (None, TyKind::Const(_, v)) => {
-                    return err(
+                    return Err(Diag::new(
                         span,
                         format!(
-                            "`{}` is a type parameter of `{name}`, but `{v}` is a constant",
+                            "`{}` is a type parameter of `{name}`, but `{v}` is a constant.",
                             p.name
                         ),
-                    );
+                    )
+                    .with_title("GENERIC ARGUMENT MISMATCH")
+                    .with_related(p.span, format!("`type {}` declared here", p.name)));
                 }
                 (None, _) => a,
                 (Some(k), TyKind::Const(_, v)) => {
@@ -98,23 +106,27 @@ impl Checker {
                         _ => (0, u64::MAX as i128),
                     };
                     if v < lo || v > hi {
-                        return err(
+                        return Err(Diag::new(
                             span,
-                            format!("`{v}` is out of range for `{k} {}` of `{name}`", p.name),
-                        );
+                            format!("`{v}` is out of range for `{k} {}` of `{name}`.", p.name),
+                        )
+                        .with_title("CONSTANT OUT OF RANGE")
+                        .with_related(p.span, format!("`{k} {}` declared here", p.name)));
                     }
                     self.types.intern(TyKind::Const(ty, v))
                 }
                 (Some(k), _) => {
-                    return err(
+                    return Err(Diag::new(
                         span,
                         format!(
-                            "`{} {}` of `{name}` is a constant, but `{}` is a type",
+                            "`{} {}` of `{name}` is a constant parameter, but `{}` is a type.",
                             k,
                             p.name,
                             self.types.show(a)
                         ),
-                    );
+                    )
+                    .with_title("GENERIC ARGUMENT MISMATCH")
+                    .with_related(p.span, format!("`{k} {}` declared here", p.name)));
                 }
             };
             tp.insert(p.name.clone(), a);
@@ -127,24 +139,51 @@ impl Checker {
     pub fn const_value(&self, c: &ast::ConstExpr, tp: &HashMap<String, TyId>) -> Result<i128> {
         use ast::ConstExpr as C;
         Ok(match c {
-            C::Int(n, sp) => {
-                i128::try_from(*n).map_err(|_| Diag::new(*sp, "constant is too large"))?
-            }
+            C::Int(n, sp) => i128::try_from(*n).map_err(|_| {
+                Diag::new(*sp, "This compile-time constant is too large.")
+                    .with_title("CONSTANT OUT OF RANGE")
+            })?,
             C::Name(n, sp) => match tp.get(n).map(|t| self.types.kind(*t)) {
                 Some(TyKind::Const(_, v)) => *v,
-                Some(_) => return err(*sp, format!("`{n}` is a type, not a constant")),
-                None => return err(*sp, format!("unknown constant `{n}`")),
+                Some(_) => {
+                    return Err(Diag::new(*sp, format!("`{n}` is a type, not a constant."))
+                        .with_title("TYPE MISMATCH"));
+                }
+                None => {
+                    let suggestions = crate::diag::suggest_similar(
+                        n,
+                        tp.iter()
+                            .filter(|(_, t)| matches!(self.types.kind(**t), TyKind::Const(..)))
+                            .map(|(k, _)| k.as_str()),
+                    );
+                    let mut d = Diag::new(*sp, format!("I cannot find a constant named `{n}`."))
+                        .with_title("UNKNOWN CONSTANT");
+                    if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                        d = d.with_detail(detail);
+                    }
+                    return Err(d);
+                }
             },
             C::Neg(e, _) => -self.const_value(e, tp)?,
             C::Paren(e, _) => self.const_value(e, tp)?,
             C::Bin(op, a, b) => {
                 let (x, y) = (self.const_value(a, tp)?, self.const_value(b, tp)?);
                 if matches!(op, ast::BinOp::Div | ast::BinOp::Mod) && y == 0 {
-                    return err(c.span(), format!("division by zero in `{}`", c.show()));
+                    return Err(Diag::new(
+                        c.span(),
+                        format!("Division by zero in compile-time constant `{}`.", c.show()),
+                    )
+                    .with_title("CONSTANT EVALUATION"));
                 }
                 match const_binop(*op, x, y) {
                     Some(r) if i64::MIN as i128 <= r && r <= u64::MAX as i128 => r,
-                    _ => return err(c.span(), format!("`{}` overflows", c.show())),
+                    _ => {
+                        return Err(Diag::new(
+                            c.span(),
+                            format!("Compile-time constant `{}` overflows.", c.show()),
+                        )
+                        .with_title("CONSTANT OVERFLOW"));
+                    }
                 }
             }
         })
@@ -178,12 +217,10 @@ impl Checker {
         }
     }
 
-    /// Name the instantiation an error in a generic declaration came from.
-    fn in_instance(&self, mut d: Diag, name: &str, args: &[TyId]) -> Diag {
-        if !d.msg.contains("(in instantiation") {
-            let inst = self.types_name(name, args);
-            d.msg = format!("{} (in instantiation `{inst}`)", d.msg);
-        }
+    /// Point at the instantiation an error in a generic declaration came from.
+    fn in_instance(&self, mut d: Diag, name: &str, args: &[TyId], at: Span) -> Diag {
+        let inst = self.types_name(name, args);
+        d.push_related(at, format!("In instantiation `{inst}` here"));
         d
     }
 
@@ -267,7 +304,7 @@ impl Checker {
             ast::Item::Enum(e) => self.fill_enum(ty, e, m, &tp),
             _ => unreachable!(),
         };
-        filled.map_err(|d| self.in_instance(d, name, &args))?;
+        filled.map_err(|d| self.in_instance(d, name, &args, span))?;
         if let ast::Item::Struct(_) = item {
             self.check_finite(ty, span)?;
         }

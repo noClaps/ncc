@@ -92,7 +92,12 @@ fn compile_failures() {
             .expect("missing expect line")
             .to_string();
         let (_, stderr, code) = run(&["check"], &src);
-        if code == 0 || !stderr.contains(&expect) {
+        let non_snippet: String = stderr
+            .lines()
+            .filter(|l| !l.contains('|'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if code == 0 || !non_snippet.contains(&expect) {
             failures.push(format!(
                 "{}: expected `{expect}`, got (exit {code}):\n{stderr}",
                 src.display()
@@ -254,7 +259,7 @@ fn all_errors_reported() {
             }
         }
         let n = expected.lines().count();
-        if code == 0 || (n > 1 && !stderr.contains(&format!("found {n} errors"))) {
+        if code == 0 || (n > 1 && !stderr.contains(&format!("Found {n} errors."))) {
             failures.push(format!(
                 "{}: expected {n} errors (exit {code}):\n{stderr}",
                 src.display()
@@ -368,16 +373,26 @@ fn unused_code() {
     )
     .unwrap();
     let expected = [
-        "unused function `dead`",
-        "unused parameter `x`",
-        "unused variable `y`",
-        "unused struct `Unused`",
+        (
+            "WARNING: UNUSED FUNCTION",
+            "The function `dead` is never used.",
+        ),
+        (
+            "WARNING: UNUSED PARAMETER",
+            "The parameter `x` is never used.",
+        ),
+        (
+            "WARNING: UNUSED VARIABLE",
+            "The variable `y` is never used.",
+        ),
+        ("WARNING: UNUSED TYPE", "The struct `Unused` is never used."),
     ];
     // debug: warnings, and the program still runs
     let (stdout, stderr, code) = run(&["run"], &src);
     assert_eq!((stdout.as_str(), code), ("hi\n", 0), "{stderr}");
-    for e in expected {
-        assert!(stderr.contains(&format!("warning: {e}")), "{e}:\n{stderr}");
+    for (title, msg) in expected {
+        assert!(stderr.contains(title), "{title}:\n{stderr}");
+        assert!(stderr.contains(msg), "{msg}:\n{stderr}");
     }
     // helpers used by tests, `pub` items and `_` names are not reported
     for quiet in ["helper", "api", "_ok", "_quiet"] {
@@ -389,10 +404,10 @@ fn unused_code() {
     // release: errors, and nothing is built
     let (_, stderr, code) = run(&["build", "-r"], &src);
     assert_ne!(code, 0);
-    for e in expected {
-        assert!(stderr.contains(&format!("error: {e}")), "{e}:\n{stderr}");
+    for (_, msg) in expected {
+        assert!(stderr.contains(msg), "{msg}:\n{stderr}");
     }
-    assert!(stderr.contains("found 4 errors"), "{stderr}");
+    assert!(stderr.contains("Found 4 errors."), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -594,15 +609,15 @@ fn unreachable_after_endless_loop() {
          fine()\nspin()\nstuck()\ncounts()\nchanged()\n",
     )
     .unwrap();
-    let msg = "unreachable code: the loop before it never finishes";
+    let msg = "This code is unreachable because the loop before it never finishes.";
     let (_, err, code) = run(&["check"], &nc);
     assert_eq!(code, 0, "{err}");
     // `spin` (constant condition) and `stuck` (`x` is known and never changes); not `counts`,
     // whose loop changes `x`, nor `changed`, whose loop calls code that changes `g`
     assert_eq!(err.matches(msg).count(), 2, "{err}");
-    assert!(err.contains("main.nc:24:3"), "{err}");
-    assert!(err.contains("warning: unreachable code"), "{err}");
-    assert!(err.contains("main.nc:6:3"), "{err}");
+    assert!(err.contains("24|   @println(\"stuck\")"), "{err}");
+    assert!(err.contains("-- WARNING: UNREACHABLE CODE"), "{err}");
+    assert!(err.contains(" 6|   @println(n)"), "{err}");
 
     let out = dir.join("main.c");
     let (_, err, code) = run(
@@ -610,7 +625,8 @@ fn unreachable_after_endless_loop() {
         &nc,
     );
     assert_ne!(code, 0);
-    assert!(err.contains(&format!("error: {msg}")), "{err}");
+    assert!(err.contains("-- UNREACHABLE CODE"), "{err}");
+    assert!(err.contains(msg), "{err}");
     assert!(!out.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -933,4 +949,74 @@ fn check_memory(
         }
     }
     errs
+}
+
+#[test]
+fn elm_style_cli_diagnostics() {
+    let dir = std::env::temp_dir().join(format!("ncc-elm-diag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Typo suggestion ("Did you mean?") + Elm header bar + context lines
+    let f1 = dir.join("typo.nc");
+    std::fs::write(&f1, "int total = 42\nint x = totla + 1\n@println(x)\n").unwrap();
+    let (_, err, code) = run(&["check"], &f1);
+    assert_ne!(code, 0);
+    assert!(err.contains("-- NAMING ERROR --"), "{err}");
+    assert!(err.contains("Maybe you meant `total`?"), "{err}");
+    assert!(err.contains(" 1| int total = 42"), "{err}");
+
+    // 2. Non-exhaustive enum lists the missing variants and links the enum definition
+    let f2 = dir.join("enum_exh.nc");
+    std::fs::write(
+        &f2,
+        "enum Color {\n  Red\n  Green\n  Blue\n}\nColor c = Color.Red\nif c {\n  Color.Red -> {}\n}\n",
+    )
+    .unwrap();
+    let (_, err, code) = run(&["check"], &f2);
+    assert_ne!(code, 0);
+    assert!(err.contains("-- NON-EXHAUSTIVE IF --"), "{err}");
+    assert!(err.contains("Color.Green"), "{err}");
+    assert!(err.contains("Color.Blue"), "{err}");
+    assert!(err.contains("`Color` is defined here:"), "{err}");
+
+    // 3. Immutable variable assignment points to where it was declared without `mut`
+    let f3 = dir.join("immut.nc");
+    std::fs::write(&f3, "int count = 1\ncount = 2\n").unwrap();
+    let (_, err, code) = run(&["check"], &f3);
+    assert_ne!(code, 0);
+    assert!(err.contains("-- IMMUTABLE VARIABLE --"), "{err}");
+    assert!(
+        err.contains("`count` was declared without `mut` here:"),
+        "{err}"
+    );
+    assert!(err.contains("Hint: Declare `count` with `mut`"), "{err}");
+
+    // 4. CLICOLOR_FORCE enables ANSI colors; NO_COLOR disables them
+    let colored = ncc_cmd()
+        .env("CLICOLOR_FORCE", "1")
+        .env_remove("NO_COLOR")
+        .args(["check"])
+        .arg(&f3)
+        .output()
+        .unwrap();
+    let colored_err = String::from_utf8_lossy(&colored.stderr);
+    assert!(
+        colored_err.contains("\x1b["),
+        "expected ANSI escapes:\n{colored_err}"
+    );
+
+    let plain = ncc_cmd()
+        .env("CLICOLOR_FORCE", "1")
+        .env("NO_COLOR", "1")
+        .args(["check"])
+        .arg(&f3)
+        .output()
+        .unwrap();
+    let plain_err = String::from_utf8_lossy(&plain.stderr);
+    assert!(
+        !plain_err.contains("\x1b["),
+        "NO_COLOR should suppress ANSI:\n{plain_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

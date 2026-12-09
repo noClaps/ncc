@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast;
-use crate::diag::{Diag, Result, Span, codes, err, err_code};
+use crate::diag::{Diag, Result, Span, codes};
 use crate::modules::ModuleGraph;
 use crate::tir::*;
 use crate::types::*;
@@ -378,10 +378,20 @@ impl Checker {
                 sym: Sym::Globals(list),
                 ..
             }) => list.push((id, span.start)),
-            Some(_) => return err(span, format!("`{name}` is already defined in this module")),
+            Some(_) => {
+                return Err(Diag::new(
+                    span,
+                    format!("`{name}` is already defined in this module."),
+                )
+                .with_title("DUPLICATE DEFINITION"));
+            }
             None => {
                 if self.is_alias(m, name) {
-                    return err(span, format!("`{name}` is already used as a module alias"));
+                    return Err(Diag::new(
+                        span,
+                        format!("`{name}` is already used as a module alias."),
+                    )
+                    .with_title("DUPLICATE NAME"));
                 }
                 self.mods[m].syms.insert(
                     name.to_string(),
@@ -419,10 +429,12 @@ impl Checker {
         for k in d + 1..=top {
             let outer = &self.fns[k - 1].locals[id];
             if outer.kind == LocalKind::LockAlias {
-                return err(
+                return Err(Diag::new(
                     span,
-                    format!("`{name}` is locked in an enclosing scope and cannot be captured"),
-                );
+                    format!("`{name}` is locked in an enclosing scope and cannot be captured by a nested function."),
+                )
+                .with_title("INVALID CAPTURE")
+                .with_hint("Read the value into a local variable before the nested function, or lock the mutex inside it."));
             }
             // mutable variables are captured by reference
             let (by_ref, oty) = (outer.mutable, outer.ty);

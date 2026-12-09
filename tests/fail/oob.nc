@@ -1,4 +1,4 @@
-// expect: this expression always panics: index out of bounds
+// expect: This expression always panics: index out of bounds.
 fn at(int[] a, uint i) int {
   return a[i]
 }

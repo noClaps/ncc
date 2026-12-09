@@ -1,7 +1,7 @@
 //! Type expressions, generic parameter/argument lists and compile-time integer expressions.
 
 use crate::ast::*;
-use crate::diag::{Result, Span, err};
+use crate::diag::{Diag, Result, Span};
 use crate::lexer::Tok;
 
 use super::{Parser, is_keyword};
@@ -23,14 +23,18 @@ impl Parser {
                         Some(k)
                     }
                     t => {
-                        return err(
+                        return Err(Diag::new(
                             start,
                             format!(
-                                "expected `type` or a constant's type (`int`, `uint` or `byte`) \
-                                 before a generic parameter, found {}",
+                                "I expected `type` or a constant's type (`int`, `uint`, or `byte`) \
+                                 before a generic parameter, but found {}.",
                                 t.describe()
                             ),
-                        );
+                        )
+                        .with_title("SYNTAX PROBLEM")
+                        .with_hint(
+                            "Generic parameters are written like `<type T>` or `<uint N>`.",
+                        ));
                     }
                 };
                 let (name, span) = self.ident()?;
@@ -118,10 +122,17 @@ impl Parser {
                 self.expect(&Tok::RParen)?;
                 Ok(ConstExpr::Paren(Box::new(e), start.to(self.prev_span())))
             }
-            t => err(
+            t => Err(Diag::new(
                 start,
-                format!("expected a constant, found {}", t.describe()),
-            ),
+                format!(
+                    "I expected a compile-time constant, but found {}.",
+                    t.describe()
+                ),
+            )
+            .with_title("SYNTAX PROBLEM")
+            .with_hint(
+                "Use an integer literal, a generic constant parameter, or arithmetic on them.",
+            )),
         }
     }
 
@@ -215,10 +226,12 @@ impl Parser {
                 }
                 let tys = self.list(&Tok::RParen, Self::parse_type)?;
                 if tys.len() < 2 {
-                    return err(
+                    return Err(Diag::new(
                         start.to(self.prev_span()),
-                        "tuple types need at least two members",
-                    );
+                        "Tuple types need at least two members.",
+                    )
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint("Write a tuple type like `(int, str)`, or remove the parentheses for a single type."));
                 }
                 Ok(TypeExpr::Tuple(tys, start.to(self.prev_span())))
             }
@@ -244,7 +257,11 @@ impl Parser {
                     span: start.to(self.prev_span()),
                 })
             }
-            t => err(start, format!("expected type, found {}", t.describe())),
+            t => Err(Diag::new(
+                start,
+                format!("I expected a type, but found {}.", t.describe()),
+            )
+            .with_title("SYNTAX PROBLEM")),
         }
     }
 }

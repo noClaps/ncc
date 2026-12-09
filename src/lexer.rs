@@ -1,6 +1,6 @@
 //! Tokenizer for NC source text.
 
-use crate::diag::{Diag, Result, Span, err};
+use crate::diag::{Diag, Result, Span};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StrPart {
@@ -244,7 +244,14 @@ impl<'a> Lexer<'a> {
                 self.pos += 1;
                 let s = self.skip_while(is_ident_byte);
                 if s == self.pos {
-                    return err(self.span(start), "expected builtin name after `@`");
+                    return Err(Diag::new(
+                        self.span(start),
+                        "I expected a builtin name right after `@`.",
+                    )
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint(
+                        "Builtins look like `@println(...)`, `@as(T, x)`, `@args()`, `@env()`, `@target()`, or `@embed(\"./file\")`.",
+                    ));
                 }
                 Tok::Builtin(self.src[s..self.pos].to_string())
             }
@@ -254,7 +261,17 @@ impl<'a> Lexer<'a> {
                 let rest = &self.src[self.pos..];
                 let Some((text, t)) = PUNCT.iter().find(|(text, _)| rest.starts_with(text)) else {
                     let ch = self.bump_char();
-                    return err(self.span(start), format!("unexpected character `{ch}`"));
+                    let mut d = Diag::new(
+                        self.span(start),
+                        format!("I ran into an unexpected character `{ch}`."),
+                    )
+                    .with_title("SYNTAX PROBLEM");
+                    if ch == ';' {
+                        d = d.with_hint(
+                            "NC statements end at newlines and do not use semicolons `;`.",
+                        );
+                    }
+                    return Err(d);
                 };
                 self.pos += text.len();
                 t.clone()
@@ -283,10 +300,18 @@ impl<'a> Lexer<'a> {
                 digits.pop();
             }
             if digits.is_empty() {
-                return err(self.span(start), "expected digits after number prefix");
+                return Err(Diag::new(
+                    self.span(start),
+                    "I expected digits after this number prefix.",
+                )
+                .with_title("INVALID NUMBER")
+                .with_hint("Use digits after `0x` (hex), `0o` (octal), or `0b` (binary), e.g. `0xff` or `0b1010`."));
             }
-            let v = u128::from_str_radix(&digits, radix)
-                .map_err(|_| Diag::new(self.span(start), "invalid number literal"))?;
+            let v = u128::from_str_radix(&digits, radix).map_err(|_| {
+                Diag::new(self.span(start), "This number literal is not valid.")
+                    .with_title("INVALID NUMBER")
+                    .with_hint("Check that all digits are valid for this base and the value is not too large.")
+            })?;
             return Ok(Tok::Int(v, unsigned));
         }
         self.skip_while(digit_char);
@@ -304,28 +329,43 @@ impl<'a> Lexer<'a> {
                 self.pos += k;
                 self.skip_while(digit_char);
                 let etext = self.src[es..self.pos].replace('_', "");
-                exp = Some(
-                    etext
-                        .parse()
-                        .map_err(|_| Diag::new(self.span(start), "exponent too large"))?,
-                );
+                exp = Some(etext.parse().map_err(|_| {
+                    Diag::new(self.span(start), "This number's exponent is too large.")
+                        .with_title("INVALID NUMBER")
+                })?);
             }
         }
         if is_float || exp.is_some_and(|e| e < 0) {
             let text = self.src[start..self.pos].replace('_', "");
             let v: f64 = text.parse().unwrap();
             if self.peek().is_ascii_alphanumeric() {
-                return err(self.span(start), "invalid number literal");
+                return Err(
+                    Diag::new(self.span(start), "This number literal is not valid.")
+                        .with_title("INVALID NUMBER")
+                        .with_hint(
+                            "Float literals do not take a type suffix; write `1.5` or `1e-3`.",
+                        ),
+                );
             }
             return Ok(Tok::Float(v));
         }
         let unsigned = self.peek() == b'u' && !self.peek_at(1).is_ascii_alphanumeric();
         self.pos += usize::from(unsigned);
         if self.peek().is_ascii_alphanumeric() {
-            return err(self.span(start), "invalid number literal");
+            return Err(
+                Diag::new(self.span(start), "This number literal is not valid.")
+                    .with_title("INVALID NUMBER")
+                    .with_hint(
+                        "The only integer suffix in NC is `u` for unsigned literals (e.g. `42u`).",
+                    ),
+            );
         }
         // an integer, exact with a non-negative exponent
-        let too_large = || Diag::new(self.span(start), "integer literal too large");
+        let too_large = || {
+            Diag::new(self.span(start), "This integer literal is too large.")
+                .with_title("INVALID NUMBER")
+                .with_hint("NC integers fit in 64 bits (`int` or `uint`).")
+        };
         let mut v: u128 = self.src[start..mant_end]
             .replace('_', "")
             .parse()
@@ -351,27 +391,46 @@ impl<'a> Lexer<'a> {
             b'{' if !in_char => '{',
             b'u' => {
                 if self.peek() != b'{' {
-                    return err(self.span(start), "expected `{` after `\\u`");
+                    return Err(Diag::new(
+                        self.span(start),
+                        "I expected `{` right after `\\u`.",
+                    )
+                    .with_title("INVALID ESCAPE")
+                    .with_hint("Unicode escapes are written `\\u{1F600}` with 1 to 6 hex digits inside braces."));
                 }
                 self.pos += 1;
                 let s = self.skip_while(|c| c.is_ascii_hexdigit());
                 let digits = &self.src[s..self.pos];
                 if self.peek() != b'}' || digits.is_empty() || digits.len() > 6 {
-                    return err(
+                    return Err(Diag::new(
                         self.span(start),
-                        "invalid unicode escape, expected `\\u{XXXXXX}`",
-                    );
+                        "This unicode escape is not valid; expected `\\u{XXXXXX}`.",
+                    )
+                    .with_title("INVALID ESCAPE")
+                    .with_hint("Put 1 to 6 hexadecimal digits inside `\\u{...}`."));
                 }
                 self.pos += 1;
                 let v = u32::from_str_radix(digits, 16).unwrap();
                 char::from_u32(v).ok_or_else(|| {
                     Diag::new(
                         self.span(start),
-                        format!("`{digits}` is not a valid unicode character"),
+                        format!("`{digits}` is not a valid Unicode scalar value."),
                     )
+                    .with_title("INVALID ESCAPE")
                 })?
             }
-            _ => return err(self.span(start), "invalid escape sequence"),
+            _ => {
+                return Err(Diag::new(
+                    self.span(start),
+                    "I ran into an invalid escape sequence.",
+                )
+                .with_title("INVALID ESCAPE")
+                .with_hint(if in_char {
+                    "Valid escapes in char literals are `\\n`, `\\r`, `\\t`, `\\e`, `\\\\`, `\\'`, and `\\u{...}`."
+                } else {
+                    "Valid escapes in strings are `\\n`, `\\r`, `\\t`, `\\e`, `\\\\`, `\\\"`, `\\{`, and `\\u{...}`."
+                }));
+            }
         })
     }
 
@@ -383,15 +442,22 @@ impl<'a> Lexer<'a> {
                 self.escape(start, true)?
             }
             b'\'' | b'\n' | 0 => {
-                return err(self.span(start), "empty or unterminated char literal");
+                return Err(Diag::new(
+                    self.span(start),
+                    "This char literal is empty or never closed.",
+                )
+                .with_title("UNTERMINATED CHAR")
+                .with_hint("Put a single character between single quotes, like `'a'`, or use double quotes `\"\"` for an empty string."));
             }
             _ => self.bump_char(),
         };
         if self.peek() != b'\'' {
-            return err(
+            return Err(Diag::new(
                 self.span(start),
-                "char literal must contain exactly one character",
-            );
+                "A char literal must contain exactly one character.",
+            )
+            .with_title("INVALID CHAR LITERAL")
+            .with_hint("Use double quotes `\"...\"` if you meant a string."));
         }
         self.pos += 1;
         Ok(Tok::Char(c as u32))
@@ -406,7 +472,14 @@ impl<'a> Lexer<'a> {
         let mut cur = String::new();
         loop {
             match self.peek() {
-                0 | b'\n' => return err(self.span(start), "unterminated string literal"),
+                0 | b'\n' => {
+                    return Err(Diag::new(
+                        self.span(start),
+                        "This string literal is never closed.",
+                    )
+                    .with_title("UNTERMINATED STRING")
+                    .with_hint("Add a closing `\"` on the same line, or use triple quotes `\"\"\"...\"\"\"` for a multiline string."));
+                }
                 b'"' => {
                     self.pos += 1;
                     break;
@@ -451,7 +524,16 @@ impl<'a> Lexer<'a> {
         let mut depth = 0usize;
         loop {
             match self.peek() {
-                0 => return err(self.span(start), "unterminated interpolation in string"),
+                0 => {
+                    return Err(Diag::new(
+                        self.span(start),
+                        "This string interpolation `{...}` is never closed.",
+                    )
+                    .with_title("UNTERMINATED INTERPOLATION")
+                    .with_hint(
+                        "Add a closing `}` for the expression, or write `\\{` for a literal brace.",
+                    ));
+                }
                 b'{' => depth += 1,
                 b'}' => {
                     if depth == 0 {
@@ -464,8 +546,18 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     while self.peek() != q {
                         if self.peek() == 0 || self.peek() == b'\n' {
-                            let what = if q == b'"' { "string" } else { "char" };
-                            return err(self.span(start), format!("unterminated {what} literal"));
+                            let (title, what) = if q == b'"' {
+                                ("UNTERMINATED STRING", "string")
+                            } else {
+                                ("UNTERMINATED CHAR", "char")
+                            };
+                            return Err(Diag::new(
+                                self.span(start),
+                                format!(
+                                    "This {what} literal inside the interpolation is never closed."
+                                ),
+                            )
+                            .with_title(title));
                         }
                         if self.peek() == b'\\' {
                             self.pos += 1;
@@ -480,10 +572,12 @@ impl<'a> Lexer<'a> {
         let text = self.src[s..self.pos].to_string();
         self.pos += 1;
         if text.trim().is_empty() {
-            return err(
+            return Err(Diag::new(
                 self.span(start),
-                "empty interpolation `{}` in string; use `\\{` for a literal brace",
-            );
+                "This string interpolation `{}` is empty.",
+            )
+            .with_title("EMPTY INTERPOLATION")
+            .with_hint("Put an expression inside `{...}`, or write `\\{` for a literal opening brace."));
         }
         Ok((text, s))
     }
@@ -492,7 +586,11 @@ impl<'a> Lexer<'a> {
         self.pos += 3;
         let body_start = self.pos;
         let Some(rel_end) = self.src[self.pos..].find("\"\"\"") else {
-            return err(self.span(start), "unterminated multiline string");
+            return Err(
+                Diag::new(self.span(start), "This multiline string is never closed.")
+                    .with_title("UNTERMINATED STRING")
+                    .with_hint("Close multiline strings with `\"\"\"`."),
+            );
         };
         let raw = &self.src[body_start..body_start + rel_end];
         self.pos = body_start + rel_end + 3;
@@ -534,7 +632,12 @@ impl<'a> Lexer<'a> {
             while sub.pos < end {
                 sub.str_piece(start, &mut cur, &mut parts)?;
                 if sub.pos > end {
-                    return err(self.span(start), "interpolation cannot span lines");
+                    return Err(Diag::new(
+                        self.span(start),
+                        "A string interpolation cannot span multiple lines.",
+                    )
+                    .with_title("MULTILINE INTERPOLATION")
+                    .with_hint("Keep the interpolated expression on a single line, or bind it to a variable before the string."));
                 }
             }
         }

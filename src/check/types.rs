@@ -20,17 +20,50 @@ impl Checker {
                     .borrow_mut()
                     .insert((m, alias.to_string()));
                 let Some(&target) = self.mods[m].imports.get(alias) else {
-                    return err(span, format!("unknown module `{alias}`"));
+                    let suggestions = crate::diag::suggest_similar(
+                        alias,
+                        self.mods[m].imports.keys().map(String::as_str),
+                    );
+                    let mut d = Diag::new(
+                        span,
+                        format!("I cannot find an imported module named `{alias}`."),
+                    )
+                    .with_title("UNKNOWN MODULE");
+                    if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                        d = d.with_detail(detail);
+                    }
+                    return Err(d);
                 };
                 match self.mods[target].syms.get(name) {
                     Some(e) if e.public => Ok(Some((target, e.sym.clone()))),
-                    Some(_) => err_code(
+                    Some(_) => Err(Diag::new(
                         span,
-                        format!("`{name}` is not public in module `{alias}`"),
-                        codes::NOT_PUBLIC,
-                        &[name, alias],
-                    ),
-                    None => err(span, format!("module `{alias}` has no member `{name}`")),
+                        format!("`{name}` is private in module `{alias}`."),
+                    )
+                    .with_title("PRIVATE MEMBER")
+                    .with_hint(format!(
+                        "Add `pub` before `{name}` in module `{alias}` to export it."
+                    ))
+                    .with_code(codes::NOT_PUBLIC, &[name, alias])),
+                    None => {
+                        let suggestions = crate::diag::suggest_similar(
+                            name,
+                            self.mods[target]
+                                .syms
+                                .iter()
+                                .filter(|(_, e)| e.public)
+                                .map(|(n, _)| n.as_str()),
+                        );
+                        let mut d = Diag::new(
+                            span,
+                            format!("Module `{alias}` has no member named `{name}`."),
+                        )
+                        .with_title("UNKNOWN MEMBER");
+                        if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                            d = d.with_detail(detail);
+                        }
+                        Err(d)
+                    }
                 }
             }
             None => Ok(self.mods[m].syms.get(name).map(|e| (m, e.sym.clone()))),
@@ -54,16 +87,28 @@ impl Checker {
                 if module.is_none() {
                     if let Some(t) = tp.get(name) {
                         if let TyKind::Const(..) = self.types.kind(*t) {
-                            return err(*span, format!("`{name}` is a constant, not a type"));
+                            return Err(Diag::new(
+                                *span,
+                                format!("`{name}` is a constant, not a type."),
+                            )
+                            .with_title("TYPE MISMATCH"));
                         }
                         if !args.is_empty() {
-                            return err(*span, "type parameters cannot take type arguments");
+                            return Err(Diag::new(
+                                *span,
+                                "Type parameters cannot take type arguments.",
+                            )
+                            .with_title("UNEXPECTED TYPE ARGUMENTS"));
                         }
                         return Ok(*t);
                     }
                     if let Some(b) = builtin_type(name) {
                         if !args.is_empty() {
-                            return err(*span, format!("`{name}` does not take type arguments"));
+                            return Err(Diag::new(
+                                *span,
+                                format!("The builtin type `{name}` does not take type arguments."),
+                            )
+                            .with_title("UNEXPECTED TYPE ARGUMENTS"));
                         }
                         return Ok(b);
                     }
@@ -73,8 +118,14 @@ impl Checker {
                 let resolved = match self.lookup_sym(m, module.as_deref(), name, *span)? {
                     Some((dm, Sym::Struct { decl, ty: None } | Sym::Enum { decl, ty: None })) => {
                         if targs.is_empty() {
-                            let msg = format!("generic type `{name}` requires type arguments");
-                            return err(*span, msg);
+                            return Err(Diag::new(
+                                *span,
+                                format!("The generic type `{name}` requires type arguments."),
+                            )
+                            .with_title("MISSING TYPE ARGUMENTS")
+                            .with_hint(format!(
+                                "Write `{name}<...>` with its generic arguments."
+                            )));
                         }
                         self.instantiate_type(dm, decl, targs, *span)?
                     }
@@ -85,18 +136,46 @@ impl Checker {
                         | Sym::Type(t),
                     )) => {
                         if !targs.is_empty() {
-                            return err(*span, format!("`{name}` does not take type arguments"));
+                            return Err(Diag::new(
+                                *span,
+                                format!(
+                                    "`{name}` is not generic and does not take type arguments."
+                                ),
+                            )
+                            .with_title("UNEXPECTED TYPE ARGUMENTS"));
                         }
                         t
                     }
-                    Some(_) => return err(*span, format!("`{name}` is not a type")),
+                    Some(_) => {
+                        return Err(Diag::new(*span, format!("`{name}` is not a type."))
+                            .with_title("NAMING ERROR"));
+                    }
                     None => {
-                        return err_code(
-                            *span,
-                            format!("unknown type `{name}`"),
-                            codes::UNKNOWN_TYPE,
-                            &[name],
-                        );
+                        let mut cands: Vec<&str> = vec![
+                            "int", "uint", "byte", "float", "bool", "char", "str", "void", "error",
+                            "never",
+                        ];
+                        for (n, &t) in tp {
+                            if !matches!(self.types.kind(t), TyKind::Const(..)) {
+                                cands.push(n.as_str());
+                            }
+                        }
+                        for (n, e) in &self.mods[m].syms {
+                            if matches!(e.sym, Sym::Struct { .. } | Sym::Enum { .. } | Sym::Type(_))
+                            {
+                                cands.push(n.as_str());
+                            }
+                        }
+                        let suggestions = crate::diag::suggest_similar(name, cands);
+                        let mut d =
+                            Diag::new(*span, format!("I cannot find a type named `{name}`."))
+                                .with_title("UNKNOWN TYPE")
+                                .with_label("unknown type")
+                                .with_code(codes::UNKNOWN_TYPE, &[name]);
+                        if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                            d = d.with_detail(detail);
+                        }
+                        return Err(d);
                     }
                 };
                 // `m.Name<T>`: the name follows the module
@@ -117,13 +196,15 @@ impl Checker {
                     Some(n) => {
                         let v = self.const_value(n, tp)?;
                         if v < 0 || v > u32::MAX as i128 {
-                            return err(
+                            return Err(Diag::new(
                                 n.span(),
                                 format!(
-                                    "array size `{}` is {v}, which is not a valid size",
+                                    "Array size `{}` evaluates to {v}, which is not a valid size.",
                                     n.show()
                                 ),
-                            );
+                            )
+                            .with_title("INVALID ARRAY SIZE")
+                            .with_hint("Fixed-size array lengths must be non-negative integers."));
                         }
                         self.types.intern(TyKind::Fixed(et, v as u64))
                     }
@@ -169,21 +250,23 @@ impl Checker {
                 };
                 if bad || matches!(k, TyKind::Never | TyKind::Mutex(_)) {
                     let s = self.types.show(it);
-                    return err(
+                    return Err(Diag::new(
                         *sp,
                         match what {
-                            "" => format!("invalid future type `fut {s}`"),
-                            _ => format!("`{s}` {what}"),
+                            "" => format!("`fut {s}` is not a valid future type."),
+                            _ => format!("`{s}` {what}."),
                         },
-                    );
+                    )
+                    .with_title("INVALID TYPE"));
                 }
                 self.types.intern(wrap)
             }
             T::Const(c) => {
-                return err(
+                return Err(Diag::new(
                     c.span(),
-                    format!("`{}` is a constant, not a type", c.show()),
-                );
+                    format!("`{}` is a constant, not a type.", c.show()),
+                )
+                .with_title("TYPE MISMATCH"));
             }
         })
     }
@@ -200,10 +283,11 @@ impl Checker {
         if self.storable(t) {
             return Ok(());
         }
-        err(
+        Err(Diag::new(
             sp,
-            format!("`{}` cannot be stored in a container", self.types.show(t)),
+            format!("`{}` cannot be stored in a container.", self.types.show(t)),
         )
+        .with_title("INVALID ELEMENT TYPE"))
     }
 
     /// Types supporting `==` and conversion to `str` (printing, format strings): those with no
@@ -217,7 +301,7 @@ impl Checker {
         if self.plain(t) {
             return Ok(());
         }
-        err(span, format!("`{}` {what}", self.types.show(t)))
+        Err(Diag::new(span, format!("`{}` {what}.", self.types.show(t))).with_title("INVALID TYPE"))
     }
 
     fn plain_in(&self, t: TyId, seen: &mut Vec<TyId>) -> bool {

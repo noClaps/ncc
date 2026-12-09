@@ -1,4 +1,4 @@
-// expect: this expression always panics: integer overflow
+// expect: This expression always panics: integer overflow.
 fn f(int a) int {
   return a * a
 }

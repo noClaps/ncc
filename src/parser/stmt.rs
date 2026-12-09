@@ -1,7 +1,7 @@
 //! Blocks, statements and variable declarations.
 
 use crate::ast::*;
-use crate::diag::{Result, err};
+use crate::diag::{Diag, Result};
 use crate::lexer::Tok;
 
 use super::{Parser, is_keyword};
@@ -14,7 +14,10 @@ impl Parser {
             let mut stmts = Vec::new();
             while !p.at(&Tok::RBrace) {
                 if p.at(&Tok::Eof) {
-                    return err(start, "unclosed block");
+                    return Err(Diag::new(start, "This `{` block is never closed.")
+                        .with_title("UNCLOSED DELIMITER")
+                        .with_label("block opened here without a matching `}`")
+                        .with_hint("Add a closing `}` for this block."));
                 }
                 let at = p.pos;
                 match p.stmt(false).and_then(|s| p.end_stmt().map(|_| s)) {
@@ -73,10 +76,11 @@ impl Parser {
                     ..
                 }) => ife.label = Some(label),
                 _ => {
-                    return err(
+                    return Err(Diag::new(
                         start,
-                        "labels can only be applied to loops, `if` and `lock`",
-                    );
+                        "Labels can only be placed on loops (`while`, `for`), `if`, or `lock`.",
+                    )
+                    .with_title("SYNTAX PROBLEM"));
                 }
             }
             return Ok(s);

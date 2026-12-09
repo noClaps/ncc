@@ -84,13 +84,19 @@ pub fn race_warnings(p: &Program) -> Vec<Diag> {
                 if let Some(name) = hit
                     && seen.insert(e.span)
                 {
-                    warnings.push(Diag::new(
-                        e.span,
-                        format!(
-                            "possible data race: `{}` runs asynchronously and accesses the mutable variable `{name}` without a mutex",
-                            p.funcs[target].name
-                        ),
-                    ));
+                    warnings.push(
+                        Diag::new(
+                            e.span,
+                            format!(
+                                "Possible data race: `{}` runs asynchronously and accesses the mutable variable `{name}` without a mutex.",
+                                p.funcs[target].name
+                            ),
+                        )
+                        .with_title("POSSIBLE DATA RACE")
+                        .with_hint(format!(
+                            "Wrap `{name}` in a `mutex` and access it inside `lock {name} {{ ... }}`."
+                        )),
+                    );
                 }
             });
         }
@@ -188,14 +194,24 @@ pub fn unused(ix: &crate::check::index::Index, types: &crate::types::Types) -> V
             DeclKind::Type => (UnusedKind::Type, "type"),
             DeclKind::Field | DeclKind::Variant => continue,
         };
+        let title = match kind {
+            UnusedKind::Variable => "UNUSED VARIABLE",
+            UnusedKind::Parameter => "UNUSED PARAMETER",
+            UnusedKind::Function => "UNUSED FUNCTION",
+            UnusedKind::Type => "UNUSED TYPE",
+            UnusedKind::Import => "UNUSED IMPORT",
+        };
         out.push(Unused {
             diag: Diag::new(
                 d.name_span,
-                format!(
-                    "unused {what} `{}`; prefix the name with `_` if this is intended",
-                    d.name
-                ),
-            ),
+                format!("The {what} `{}` is never used.", d.name),
+            )
+            .with_title(title)
+            .with_label(format!("unused {what}"))
+            .with_hint(format!(
+                "Prefix the name with `_` (`_{}`) if leaving it unused is intentional.",
+                d.name
+            )),
             kind,
         });
     }
@@ -205,7 +221,13 @@ pub fn unused(ix: &crate::check::index::Index, types: &crate::types::Types) -> V
                 continue;
             }
             out.push(Unused {
-                diag: Diag::new(*span, format!("unused import `{alias}`")),
+                diag: Diag::new(
+                    *span,
+                    format!("The imported module `{alias}` is never used."),
+                )
+                .with_title("UNUSED IMPORT")
+                .with_label("unused import")
+                .with_hint("Remove this import if it is no longer needed."),
                 kind: UnusedKind::Import,
             });
         }
@@ -280,10 +302,14 @@ impl LoopCx<'_, '_> {
         if let Some(first) = rest.next() {
             let span = first.to(rest.next_back().unwrap_or(first));
             if self.project(span) && self.seen.insert((false, span)) {
-                self.out.unreachable.push(Diag::new(
-                    span,
-                    "unreachable code: the loop before it never finishes",
-                ));
+                self.out.unreachable.push(
+                    Diag::new(
+                        span,
+                        "This code is unreachable because the loop before it never finishes.",
+                    )
+                    .with_title("UNREACHABLE CODE")
+                    .with_hint("Remove this unreachable code, or add a `break` to the loop."),
+                );
             }
         }
         true
@@ -305,10 +331,13 @@ impl LoopCx<'_, '_> {
                 if endless && !leaves(body, *id) {
                     let head = loop_head(self.sm, s.span);
                     if self.project(head) && self.seen.insert((true, head)) {
-                        self.out.infinite.push(Diag::new(
-                            head,
-                            "this loop never ends: its condition stays true and nothing leaves it",
-                        ));
+                        self.out.infinite.push(
+                            Diag::new(
+                                head,
+                                "This loop never ends: its condition stays true and nothing leaves it.",
+                            )
+                            .with_title("INFINITE LOOP"),
+                        );
                     }
                 }
                 endless

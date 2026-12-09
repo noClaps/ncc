@@ -1,4 +1,4 @@
-// expect: `if` branches are not exhaustive; add a fallback `_ -> { ... }` branch
+// expect: This `if` does not cover every possible value (branches are not exhaustive).
 int n = 1
 if n {
   1 -> {}

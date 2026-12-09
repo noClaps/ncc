@@ -391,6 +391,21 @@ pub(super) fn to_diagnostic(
     tags: Option<Vec<DiagnosticTag>>,
 ) -> (PathBuf, Diagnostic) {
     let f = sm.file(d.span.file);
+    let message = d.format_for_lsp();
+    let related_information = (!d.related().is_empty()).then(|| {
+        d.related()
+            .iter()
+            .filter(|l| (l.span.file as usize) < sm.files.len())
+            .map(|l| {
+                let rf = sm.file(l.span.file);
+                DiagnosticRelatedInformation {
+                    location: Location::new(path_to_uri(&rf.path), file_range(rf, l.span)),
+                    message: l.msg.clone(),
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    let related_information = related_information.filter(|v| !v.is_empty());
     (
         f.path.clone(),
         Diagnostic {
@@ -398,8 +413,9 @@ pub(super) fn to_diagnostic(
             severity: Some(severity),
             code: code.or(d.code).map(|c| NumberOrString::String(c.into())),
             source: Some("ncc".into()),
-            message: d.msg,
+            message,
             tags,
+            related_information,
             data: (!d.data.is_empty()).then(|| serde_json::json!(d.data)),
             ..Default::default()
         },

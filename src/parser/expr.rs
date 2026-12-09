@@ -1,7 +1,7 @@
 //! Expressions: precedence climbing, postfix chaining and primaries.
 
 use crate::ast::*;
-use crate::diag::{Result, Span, err};
+use crate::diag::{Diag, Result, Span};
 use crate::lexer::{StrPart, Tok, lex};
 
 use super::{Parser, is_keyword};
@@ -72,10 +72,12 @@ impl Parser {
                 break;
             }
             if prec == BinOp::COMPARE_PREC && last_cmp {
-                return err(
+                return Err(Diag::new(
                     self.span(),
-                    "comparison operators cannot be chained; use parentheses",
-                );
+                    "Comparison operators cannot be chained.",
+                )
+                .with_title("SYNTAX PROBLEM")
+                .with_hint("Use `and` to combine comparisons, e.g. `a < b and b < c`, or add parentheses."));
             }
             let opsp = self.bump();
             self.check_line_break(opsp, op.symbol())?;
@@ -104,16 +106,21 @@ impl Parser {
         }
         let continued = !matches!(self.toks[j].tok, Tok::Eof | Tok::RBrace)
             && matches!((self.column(j), self.column(self.stmt_start)), (Some(n), Some(s)) if n > s);
-        let msg = if continued {
-            format!(
-                "an expression continued on the next line after `{sym}` must be wrapped in parentheses"
+        if continued {
+            Err(Diag::new(
+                opsp,
+                format!("An expression continued on the next line after `{sym}` must be wrapped in parentheses."),
             )
+            .with_title("LINE CONTINUATION")
+            .with_hint("Wrap the multi-line expression in `(...)` so NC knows it continues onto the next line."))
         } else {
-            format!(
-                "expected an expression after `{sym}` (to continue an expression on the next line, wrap it in parentheses)"
+            Err(Diag::new(
+                opsp,
+                format!("I expected an expression after `{sym}`."),
             )
-        };
-        err(opsp, msg)
+            .with_title("SYNTAX PROBLEM")
+            .with_hint("Add a right-hand operand, or wrap the expression in `(...)` if you meant to continue it on the next line."))
+        }
     }
 
     fn unary(&mut self) -> Result<Expr> {
@@ -164,10 +171,16 @@ impl Parser {
                     self.bump();
                     // `x[i]`, or a slice `x[a:b]` (both bounds are required)
                     let (lo, hi) = self.with_no_struct(false, |p| {
-                        let missing = "a slice needs both bounds: `x[start:end]`";
+                        let missing = |sp| {
+                            Err(Diag::new(sp, "A slice needs both bounds: `x[start:end]`.")
+                                .with_title("SYNTAX PROBLEM")
+                                .with_hint(
+                                    "Write both bounds explicitly, e.g. `x[0:n]` or `x[1:$]`.",
+                                ))
+                        };
                         p.skip_nl();
                         if p.at(&Tok::Colon) {
-                            return err(p.span(), missing);
+                            return missing(p.span());
                         }
                         let lo = Box::new(p.expr()?);
                         p.skip_nl();
@@ -175,7 +188,7 @@ impl Parser {
                         if p.eat(&Tok::Colon) {
                             p.skip_nl();
                             if p.at(&Tok::RBracket) {
-                                return err(p.span(), missing);
+                                return missing(p.span());
                             }
                             hi = Some(Box::new(p.expr()?));
                             p.skip_nl();
@@ -289,10 +302,12 @@ impl Parser {
                             let e = sub.expr()?;
                             sub.skip_nl();
                             if !sub.at(&Tok::Eof) {
-                                return err(
+                                return Err(Diag::new(
                                     sub.span(),
-                                    "unexpected tokens in string interpolation",
-                                );
+                                    "I ran into unexpected tokens inside this string interpolation.",
+                                )
+                                .with_title("SYNTAX PROBLEM")
+                                .with_hint("A `{...}` interpolation must contain a single expression."));
                             }
                             segs.push(StrSeg::Expr(e));
                         }
@@ -414,17 +429,24 @@ impl Parser {
                         span: start.to(self.prev_span()),
                     }))
                 }
-                _ if is_keyword(&k) => return err(start, format!("unexpected keyword `{k}`")),
+                _ if is_keyword(&k) => {
+                    return Err(Diag::new(
+                        start,
+                        format!("I ran into an unexpected keyword `{k}`."),
+                    )
+                    .with_title("SYNTAX PROBLEM"));
+                }
                 _ => {
                     self.bump();
                     ExprKind::Ident(k)
                 }
             },
             t => {
-                return err(
+                return Err(Diag::new(
                     start,
-                    format!("expected expression, found {}", t.describe()),
-                );
+                    format!("I expected an expression, but found {}.", t.describe()),
+                )
+                .with_title("SYNTAX PROBLEM"));
             }
         };
         Ok(Expr {

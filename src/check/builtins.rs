@@ -32,10 +32,16 @@ impl Checker {
             }
             "as" => {
                 let Some(te) = ty else {
-                    return err(span, "`@as` expects a type and a value");
+                    return Err(Diag::new(span, "`@as` expects a target type and a value.")
+                        .with_title("BUILTIN ERROR")
+                        .with_hint("Write `@as(TargetType, value)`."));
                 };
                 if args.len() != 1 {
-                    return err(span, "`@as` expects a type and a value: `@as(T, value)`");
+                    return Err(Diag::new(
+                        span,
+                        "`@as` expects a target type and a single value: `@as(T, value)`.",
+                    )
+                    .with_title("BUILTIN ERROR"));
                 }
                 let t = self.resolve_type_here(te)?;
                 let x = self.check_expr(&args[0], Some(t))?;
@@ -43,7 +49,9 @@ impl Checker {
             }
             "args" | "env" | "target" => {
                 if ty.is_some() || !args.is_empty() {
-                    return err(span, format!("`@{name}` takes no arguments"));
+                    return Err(Diag::new(span, format!("`@{name}` takes no arguments."))
+                        .with_title("TOO MANY ARGUMENTS")
+                        .with_hint(format!("Call it as `@{name}()`.")));
                 }
                 let (kind, ty) = match name {
                     "args" => (EK::Args, self.types.array(STR)),
@@ -54,15 +62,32 @@ impl Checker {
             }
             "embed" => {
                 let [arg] = args else {
-                    return err(span, "`@embed` expects one path: `@embed(\"./file\")`");
+                    return Err(Diag::new(
+                        span,
+                        "`@embed` expects a single path: `@embed(\"./file\")`.",
+                    )
+                    .with_title("BUILTIN ERROR"));
                 };
                 let path = match &arg.kind {
                     E::Str(segs) if let [ast::StrSeg::Lit(s)] = segs.as_slice() => s,
-                    _ => return err(arg.span, "`@embed` paths must be plain string literals"),
+                    _ => {
+                        return Err(Diag::new(
+                            arg.span,
+                            "`@embed` paths must be plain string literals.",
+                        )
+                        .with_title("BUILTIN ERROR")
+                        .with_hint(
+                            "Remove any string interpolation or variables from the `@embed` path.",
+                        ));
+                    }
                 };
                 let file = self.resolve_embed_path(path, arg.span)?;
                 let bytes = std::fs::read(&file).map_err(|e| {
-                    Diag::new(arg.span, format!("cannot read `{}`: {e}", file.display()))
+                    Diag::new(
+                        arg.span,
+                        format!("I could not read `{}`: {e}.", file.display()),
+                    )
+                    .with_title("EMBED ERROR")
                 })?;
                 let ty = self.types.array(BYTE);
                 Ok(Expr::new(
@@ -71,7 +96,26 @@ impl Checker {
                     span,
                 ))
             }
-            _ => err(span, format!("unknown builtin function `@{name}`")),
+            _ => {
+                let suggestions = crate::diag::suggest_similar(
+                    name,
+                    [
+                        "print", "println", "eprint", "eprintln", "as", "args", "env", "target",
+                        "embed",
+                    ],
+                );
+                let mut d = Diag::new(span, format!("I do not know a builtin named `@{name}`."))
+                    .with_title("UNKNOWN BUILTIN");
+                if let Some(detail) = crate::diag::format_suggestions(
+                    &suggestions
+                        .iter()
+                        .map(|s| format!("@{s}"))
+                        .collect::<Vec<_>>(),
+                ) {
+                    d = d.with_detail(detail);
+                }
+                Err(d)
+            }
         }
     }
 
@@ -79,25 +123,35 @@ impl Checker {
     /// `.../` from the project root.
     fn resolve_embed_path(&self, path: &str, span: Span) -> Result<std::path::PathBuf> {
         if !(path.starts_with("./") || path.starts_with("../") || path.starts_with(".../")) {
-            return err(span, "`@embed` paths must start with `./`, `../` or `.../`");
+            return Err(Diag::new(
+                span,
+                "`@embed` paths must start with `./`, `../`, or `.../`.",
+            )
+            .with_title("INVALID EMBED PATH")
+            .with_hint(
+                "Use `./` or `../` relative to this file, or `.../` relative to the project root.",
+            ));
         }
         let m = self.module();
         let dir = self.mods[m].path.parent().unwrap().to_path_buf();
         let Some(file) =
             crate::modules::resolve_prefixed_path(&dir, path, || crate::modules::find_root(&dir))
         else {
-            return err(
+            return Err(Diag::new(
                 span,
                 format!(
-                    "cannot resolve `{path}`: no `.nc/config.toml` found in `{}` or any parent directory",
+                    "I cannot resolve `{path}` because no `.nc/config.toml` was found in `{}` or any parent directory.",
                     dir.display()
                 ),
-            );
+            )
+            .with_title("EMBED ERROR")
+            .with_hint("Run `ncc init` at your project root, or use a relative `./` path."));
         };
         if !file.is_file() {
-            return err(
-                span,
-                format!("cannot find `{path}` (looked for `{}`)", file.display()),
+            return Err(
+                Diag::new(span, format!("I cannot find the file `{path}` to embed."))
+                    .with_title("MISSING FILE")
+                    .with_detail(format!("I looked for it at:\n\n    {}", file.display())),
             );
         }
         Ok(file)
@@ -123,7 +177,12 @@ impl Checker {
         let ok = match (&from, &to) {
             (TyKind::Fixed(e, _), TyKind::Array(f)) if e == f => return retype(x),
             (TyKind::Array(_), TyKind::Fixed(..)) => {
-                return err(span, "cannot convert a dynamic array to a fixed-size array");
+                return Err(Diag::new(
+                    span,
+                    "I cannot convert a dynamic array to a fixed-size array.",
+                )
+                .with_title("INVALID CONVERSION")
+                .with_hint("Dynamic arrays have a length only known at run time."));
             }
             // to a string (the value must be printable, checked below)
             (
@@ -150,14 +209,15 @@ impl Checker {
             _ => false,
         };
         if !ok {
-            return err(
+            return Err(Diag::new(
                 span,
                 format!(
-                    "cannot convert `{}` to `{}`",
+                    "I cannot convert `{}` to `{}` with `@as`.",
                     self.types.show(x.ty),
                     self.types.show(t)
                 ),
-            );
+            )
+            .with_title("INVALID CONVERSION"));
         }
         if to == TyKind::Str {
             self.require_plain(x.ty, span, "cannot be converted to a string")?;

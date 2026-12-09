@@ -1,3 +1,3 @@
-// expect: cannot assign to immutable variable `a`; declare it with `mut`
+// expect: I cannot assign to `a` because it is immutable.
 int a = 1
 a = 2

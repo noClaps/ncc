@@ -1,4 +1,4 @@
-// expect: expected `str`, found `C`
+// expect: I expected `str`, but found `C`.
 type C = str
 fn f(str a) {
 }

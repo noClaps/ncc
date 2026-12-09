@@ -80,17 +80,26 @@ impl Checker {
                     }
                     (TyKind::Map(..), TyKind::Map(..)) if a.ty == b.ty => a.ty,
                     (TyKind::Map(..), TyKind::Map(..)) => {
-                        return err(span, "cannot concatenate maps of different types");
+                        let a_ty = self.types.show(a.ty);
+                        let b_ty = self.types.show(b.ty);
+                        return Err(Diag::new(
+                            span,
+                            format!("I cannot concatenate maps of different types: `{a_ty}` and `{b_ty}`."),
+                        )
+                        .with_title("TYPE MISMATCH")
+                        .with_detail(format!(
+                            "The left map has type:\n\n    {a_ty}\n\nThe right map has type:\n\n    {b_ty}"
+                        )));
                     }
                     _ => {
-                        return err(
+                        let a_ty = self.types.show(a.ty);
+                        let b_ty = self.types.show(b.ty);
+                        return Err(Diag::new(
                             span,
-                            format!(
-                                "cannot concatenate `{}` and `{}`",
-                                self.types.show(a.ty),
-                                self.types.show(b.ty)
-                            ),
-                        );
+                            format!("I cannot concatenate `{a_ty}` and `{b_ty}` with `<>`."),
+                        )
+                        .with_title("OPERATOR MISMATCH")
+                        .with_hint("`<>` joins two strings, two arrays of the same element type, or two maps of the same type."));
                     }
                 };
                 mk(EK::Binary(op, Box::new(a), Box::new(b)), ty)
@@ -103,24 +112,24 @@ impl Checker {
                     TyKind::Str => {
                         let a = self.check_expr(l, None)?;
                         if a.ty != CHAR && a.ty != STR {
-                            return err(
+                            let found = self.types.show(a.ty);
+                            return Err(Diag::new(
                                 l.span,
-                                format!(
-                                    "expected `char` or `str`, found `{}`",
-                                    self.types.show(a.ty)
-                                ),
-                            );
+                                format!("I expected `char` or `str` on the left of `in`, but found `{found}`."),
+                            )
+                            .with_title("TYPE MISMATCH")
+                            .with_label(format!("has type `{found}`")));
                         }
                         a
                     }
                     _ => {
-                        return err(
+                        let found = self.types.show(b.ty);
+                        return Err(Diag::new(
                             r.span,
-                            format!(
-                                "`in` expects an array, map or string, found `{}`",
-                                self.types.show(b.ty)
-                            ),
-                        );
+                            format!("`in` expects an array, map, or string, but found `{found}`."),
+                        )
+                        .with_title("TYPE MISMATCH")
+                        .with_label(format!("has type `{found}`")));
                     }
                 };
                 self.require_plain(a.ty, l.span, "values cannot be compared")?;
@@ -129,14 +138,16 @@ impl Checker {
             Eq | Ne | Lt | Gt | Le | Ge => {
                 let (a, b) = self.check_pair(l, r, None)?;
                 if a.ty != b.ty {
-                    return err(
+                    let a_ty = self.types.show(a.ty);
+                    let b_ty = self.types.show(b.ty);
+                    return Err(Diag::new(
                         span,
-                        format!(
-                            "cannot compare `{}` with `{}`",
-                            self.types.show(a.ty),
-                            self.types.show(b.ty)
-                        ),
-                    );
+                        format!("I cannot compare `{a_ty}` with `{b_ty}`."),
+                    )
+                    .with_title("TYPE MISMATCH")
+                    .with_detail(format!(
+                        "The left side has type:\n\n    {a_ty}\n\nThe right side has type:\n\n    {b_ty}"
+                    )));
                 }
                 let ok = if matches!(op, Eq | Ne) {
                     self.plain(a.ty)
@@ -151,22 +162,39 @@ impl Checker {
             _ => {
                 let (a, b) = self.check_pair(l, r, expected.map(|t| self.strip_opt(t)))?;
                 if a.ty != b.ty {
-                    return err(
+                    let a_ty = self.types.show(a.ty);
+                    let b_ty = self.types.show(b.ty);
+                    let mut d = Diag::new(
                         span,
                         format!(
-                            "operator `{}` requires both operands to have the same type, found `{}` and `{}`",
-                            op.symbol(),
-                            self.types.show(a.ty),
-                            self.types.show(b.ty)
+                            "The `{}` operator needs both sides to have the same type, but found `{a_ty}` and `{b_ty}`.",
+                            op.symbol()
                         ),
-                    );
+                    )
+                    .with_title("OPERATOR MISMATCH")
+                    .with_detail(format!(
+                        "The left side has type:\n\n    {a_ty}\n\nThe right side has type:\n\n    {b_ty}"
+                    ));
+                    if op == Add && (a.ty == STR || b.ty == STR) {
+                        d = d.with_hint("To join strings in NC, use `<>` instead of `+`, or string interpolation `\"{x}\"`.");
+                    } else if is_numeric(a.ty) && is_numeric(b.ty) {
+                        d = d.with_hint("NC does not mix numeric types implicitly. Convert one side with `@as(T, x)`.");
+                    }
+                    return Err(d);
                 }
                 let t = a.ty;
                 let ok = match op {
                     Add | Sub | Mul | Div | Pow => is_numeric(t),
                     Mod => {
                         if t == FLOAT {
-                            return err(span, "`%` is not supported for `float`");
+                            return Err(Diag::new(
+                                span,
+                                "The `%` operator is not supported for `float`.",
+                            )
+                            .with_title("INVALID OPERATION")
+                            .with_hint(
+                                "`%` only works on integer types (`int`, `uint`, `byte`).",
+                            ));
                         }
                         is_integer(t)
                     }
@@ -182,7 +210,18 @@ impl Checker {
     }
 
     pub(super) fn op_error<T>(&self, span: Span, op: &str, ty: TyId) -> Result<T> {
-        let ty = self.types.show(ty);
-        err(span, format!("operator `{op}` cannot be applied to `{ty}`"))
+        let ty_name = self.types.show(ty);
+        let mut d = Diag::new(
+            span,
+            format!("The `{op}` operator cannot be applied to `{ty_name}`."),
+        )
+        .with_title("INVALID OPERATION")
+        .with_label(format!("has type `{ty_name}`"));
+        if op == "+" && ty == STR {
+            d = d.with_hint("In NC, string concatenation uses `<>`, not `+`.");
+        } else if matches!(self.types.kind(ty), TyKind::Opt(_)) {
+            d = d.with_hint("Unwrap the optional first with `else` (e.g. `x else 0`) before applying this operator.");
+        }
+        Err(d)
     }
 }

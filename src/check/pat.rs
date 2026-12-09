@@ -15,10 +15,14 @@ impl Checker {
                 if self.resolve_var(name, span)?.is_none() && !self.is_value_symbol(name) =>
             {
                 if multi {
-                    return err(
+                    return Err(Diag::new(
                         span,
-                        "patterns with several alternatives cannot bind variables",
-                    );
+                        "Patterns with multiple alternatives cannot bind variables.",
+                    )
+                    .with_title("INVALID PATTERN")
+                    .with_hint(
+                        "Split this into separate branches if you need to bind the value.",
+                    ));
                 }
                 let l = self.declare_local(name, ty, false, LocalKind::Normal, span);
                 self.idx_type_hint(span, ty);
@@ -27,14 +31,15 @@ impl Checker {
             E::Tuple(items) => {
                 if let TyKind::Tuple(ts) = self.types.kind(ty).clone() {
                     if ts.len() != items.len() {
-                        return err(
+                        return Err(Diag::new(
                             span,
                             format!(
-                                "expected a tuple of {} elements, found {}",
+                                "I expected a tuple pattern with {} elements, but found {}.",
                                 ts.len(),
                                 items.len()
                             ),
-                        );
+                        )
+                        .with_title("PATTERN MISMATCH"));
                     }
                     return Ok(Pat::Tuple(self.check_patterns(items, ts, multi)?));
                 }
@@ -44,14 +49,15 @@ impl Checker {
                     if let TyKind::Fixed(_, n) = *self.types.kind(ty)
                         && n as usize != items.len()
                     {
-                        return err(
+                        return Err(Diag::new(
                             span,
                             format!(
-                                "expected {n} elements to match `{}`, found {}",
+                                "I expected {n} elements to match `{}`, but found {}.",
                                 self.types.show(ty),
                                 items.len()
                             ),
-                        );
+                        )
+                        .with_title("PATTERN MISMATCH"));
                     }
                     let ts = vec![e; items.len()];
                     return Ok(Pat::Array(self.check_patterns(items, ts, multi)?));
@@ -64,14 +70,20 @@ impl Checker {
                     let idx = self.variant_of(ety, ty, vname, span)?;
                     let payload = self.types.enum_def(ety).unwrap().variants[idx].1.clone();
                     if payload.len() != args.len() {
-                        return err(
+                        let noun = if payload.len() == 1 {
+                            "value"
+                        } else {
+                            "values"
+                        };
+                        return Err(Diag::new(
                             span,
                             format!(
-                                "`{vname}` holds {} value(s), found {}",
+                                "Variant `{vname}` holds {} {noun}, but this pattern has {}.",
                                 payload.len(),
                                 args.len()
                             ),
-                        );
+                        )
+                        .with_title("PATTERN MISMATCH"));
                     }
                     let ps = self.check_patterns(args, payload, multi)?;
                     return Ok(Pat::Variant(idx, ps));
@@ -82,17 +94,24 @@ impl Checker {
                     let idx = self.variant_of(ety, ty, vname, span)?;
                     let payload = &self.types.enum_def(ety).unwrap().variants[idx].1;
                     if !payload.is_empty() {
-                        return err(
+                        return Err(Diag::new(
                             span,
-                            format!("`{vname}` holds a value; match it with `{vname}(...)`"),
-                        );
+                            format!(
+                                "Variant `{vname}` carries a payload and cannot be matched bare."
+                            ),
+                        )
+                        .with_title("PATTERN MISMATCH")
+                        .with_hint(format!("Match its payload with `{vname}(...)`.")));
                     }
                     return Ok(Pat::Variant(idx, vec![]));
                 }
             }
             E::Struct(path, fields) => {
                 let Some(sty) = self.type_path(path)? else {
-                    return err(path.span, "expected a struct type");
+                    return Err(
+                        Diag::new(path.span, "I expected a struct type in this pattern.")
+                            .with_title("PATTERN MISMATCH"),
+                    );
                 };
                 self.same_type(ty, sty, span)?;
                 let out = self.struct_fields(
@@ -100,7 +119,7 @@ impl Checker {
                     fields,
                     "appears more than once",
                     (codes::MISSING_PATTERN_FIELD, |name| {
-                        format!("missing field `{name}` in pattern; use `.{name} = _` to ignore it")
+                        format!("This struct pattern is missing the field `{name}`.")
                     }),
                     span,
                     |c, v, t| c.check_pattern(v, t, multi),
@@ -140,7 +159,12 @@ impl Checker {
             return Ok(());
         }
         let (e, f) = (self.types.show(expected), self.types.show(found));
-        err(span, format!("expected `{e}`, found `{f}`"))
+        Err(
+            Diag::new(span, format!("I expected `{e}`, but found `{f}`."))
+                .with_title("TYPE MISMATCH")
+                .with_label(format!("has type `{f}`"))
+                .with_detail(crate::diag::type_mismatch_detail(&f, &e)),
+        )
     }
 
     fn variant_of(&self, ety: TyId, ty: TyId, vname: &str, span: Span) -> Result<usize> {
@@ -151,12 +175,33 @@ impl Checker {
     /// The index of the variant `vname` of the enum `ety`.
     pub fn enum_variant(&self, ety: TyId, vname: &str, span: Span) -> Result<usize> {
         let Some(def) = self.types.enum_def(ety) else {
-            return err(span, format!("`{}` is not an enum", self.types.show(ety)));
+            return Err(
+                Diag::new(span, format!("`{}` is not an enum.", self.types.show(ety)))
+                    .with_title("TYPE MISMATCH"),
+            );
         };
         def.variants
             .iter()
             .position(|(n, _)| n == vname)
-            .ok_or_else(|| Diag::new(span, format!("enum `{}` has no member `{vname}`", def.name)))
+            .ok_or_else(|| {
+                let suggestions = crate::diag::suggest_similar(
+                    vname,
+                    def.variants.iter().map(|(n, _)| n.as_str()),
+                );
+                let mut d = Diag::new(
+                    span,
+                    format!("Enum `{}` has no variant named `{vname}`.", def.name),
+                )
+                .with_title("UNKNOWN VARIANT")
+                .with_label(format!("no variant `{vname}` on `{}`", def.name));
+                if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                    d = d.with_detail(detail);
+                }
+                if let Some(&def_sp) = self.ix.type_spans.get(&ety) {
+                    d = d.with_related(def_sp, format!("`{}` is defined here", def.name));
+                }
+                d
+            })
     }
 
     // ------------------------------------------------------------ exhaustiveness
@@ -279,16 +324,22 @@ impl Checker {
                 let x = self.check_expr(s, None)?;
                 match self.types.kind(x.ty) {
                     TyKind::Map(..) => {
-                        return err(
+                        return Err(Diag::new(
                             s.span,
-                            "maps cannot be matched directly; use a bare `if { ... }` with conditions",
-                        );
+                            "Maps cannot be matched directly in an `if`.",
+                        )
+                        .with_title("INVALID MATCH")
+                        .with_hint("Use a bare `if { ... }` with boolean conditions instead."));
                     }
                     TyKind::Fn(..) | TyKind::Fut(_) | TyKind::Void => {
-                        return err(
+                        return Err(Diag::new(
                             s.span,
-                            format!("`{}` values cannot be matched", self.types.show(x.ty)),
-                        );
+                            format!(
+                                "Values of type `{}` cannot be matched.",
+                                self.types.show(x.ty)
+                            ),
+                        )
+                        .with_title("INVALID MATCH"));
                     }
                     _ => {}
                 }
@@ -316,10 +367,12 @@ impl Checker {
                         .collect::<Result<_>>()?;
                     let body = self.check_block(&arm.body);
                     if value_ty.is_some() && flow::block_completes(&body) {
-                        return err(
+                        return Err(Diag::new(
                             arm.body.span,
-                            "this branch must produce a value with `break <value>`",
-                        );
+                            "This `if` branch can finish without producing a value.",
+                        )
+                        .with_title("MISSING VALUE")
+                        .with_hint("Provide a value with `break <value>`, or leave the scope with `return` or `throw`."));
                     }
                     Ok(Arm {
                         patterns: pats,
@@ -345,12 +398,27 @@ impl Checker {
             }),
         };
         if !exhaustive {
-            return err_code(
+            let mut d = Diag::new(
                 span,
-                "`if` branches are not exhaustive; add a fallback `_ -> { ... }` branch",
-                codes::NOT_EXHAUSTIVE,
-                &[],
+                "This `if` does not cover every possible value (branches are not exhaustive).",
+            )
+            .with_title("NON-EXHAUSTIVE IF")
+            .with_code(codes::NOT_EXHAUSTIVE, &[]);
+            if let Some(s) = &scrutinee {
+                if let Some(missing) = self.missing_cases(&arms, s.ty) {
+                    d = d.with_detail(missing);
+                }
+                if let Some(&def_sp) = self.ix.type_spans.get(&s.ty) {
+                    d = d.with_related(
+                        def_sp,
+                        format!("`{}` is defined here", self.types.show(s.ty)),
+                    );
+                }
+            }
+            d = d.with_hint(
+                "Add branches for the missing cases, or add a fallback `_ -> { ... }` branch.",
             );
+            return Err(d);
         }
         let kind = EK::If(Box::new(If {
             id,
@@ -358,5 +426,58 @@ impl Checker {
             arms,
         }));
         Ok(Expr::new(kind, value_ty.unwrap_or(VOID), span))
+    }
+
+    fn missing_cases(&self, arms: &[Arm], ty: TyId) -> Option<String> {
+        let rows: Vec<Vec<Pat>> = arms
+            .iter()
+            .flat_map(|a| a.patterns.iter().map(|p| vec![p.clone()]))
+            .collect();
+        match self.types.kind(ty).clone() {
+            TyKind::Enum(i) => {
+                let def = &self.types.enums[i as usize];
+                let mut missing = Vec::new();
+                for (vi, (vname, payload)) in def.variants.iter().enumerate() {
+                    let covered = self.expand_product(&rows, payload, &[], |p| match p {
+                        Pat::Variant(x, ps) if *x == vi => Some(ps.clone()),
+                        _ => None,
+                    });
+                    if !covered {
+                        if payload.is_empty() {
+                            missing.push(format!("{}.{vname}", def.name));
+                        } else {
+                            let blanks = vec!["_"; payload.len()].join(", ");
+                            missing.push(format!("{}.{vname}({blanks})", def.name));
+                        }
+                    }
+                }
+                if missing.is_empty() {
+                    return None;
+                }
+                let mut s = String::from("You are missing branches for:\n");
+                for m in missing {
+                    s.push_str("\n    ");
+                    s.push_str(&m);
+                }
+                Some(s)
+            }
+            TyKind::Bool => {
+                let has = |val: bool| {
+                    rows.iter().any(|r| {
+                        Self::is_wild(&r[0])
+                            || matches!(&r[0], Pat::Value(Expr { kind: EK::Lit(Lit::Bool(b)), .. }) if *b == val)
+                    })
+                };
+                let mut missing = Vec::new();
+                if !has(true) {
+                    missing.push("true");
+                }
+                if !has(false) {
+                    missing.push("false");
+                }
+                (!missing.is_empty()).then(|| format!("Missing case: `{}`.", missing.join("`, `")))
+            }
+            _ => None,
+        }
     }
 }

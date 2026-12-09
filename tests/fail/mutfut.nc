@@ -1,4 +1,4 @@
-// expect: futures cannot be mutable
+// expect: Futures cannot be mutable.
 fn f() int {
   return 1
 }

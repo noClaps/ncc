@@ -1,4 +1,4 @@
-// expect: error union `void!` must be handled with `catch` or `try`
+// expect: This expression returns an error union `void!` that is never handled.
 fn f() ! {
 }
 f()

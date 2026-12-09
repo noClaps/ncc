@@ -1,3 +1,3 @@
-// expect: cannot assign to immutable variable `nums`; declare it with `mut`
+// expect: I cannot assign to `nums` because it is immutable.
 int[] nums = [1, 2]
 nums[0] = 3

@@ -55,7 +55,7 @@ fn frontend(file: &Path, sm: &mut SourceMap, release: bool, codegen: bool) -> Op
             crate::diag::sort_dedup(&mut errors);
             if errors.is_empty() {
                 for w in crate::lint::race_warnings(&p) {
-                    eprintln!("{}", w.render_as("warning", sm));
+                    eprintln!("{}\n", w.render_stderr("warning", sm));
                 }
                 // unreachable code after a loop that never finishes, and unused code: warnings in
                 // debug mode, errors in release mode
@@ -68,7 +68,7 @@ fn frontend(file: &Path, sm: &mut SourceMap, release: bool, codegen: bool) -> Op
                     errors.extend(found);
                 } else {
                     for d in found {
-                        eprintln!("{}", d.render_as("warning", sm));
+                        eprintln!("{}\n", d.render_stderr("warning", sm));
                     }
                 }
             }
@@ -89,10 +89,10 @@ fn frontend(file: &Path, sm: &mut SourceMap, release: bool, codegen: bool) -> Op
         Ok((_, errors)) | Err(errors) => errors,
     };
     for d in &errors {
-        eprintln!("{}\n", d.render(sm));
+        eprintln!("{}\n", d.render_stderr("error", sm));
     }
     if errors.len() > 1 {
-        eprintln!("error: found {} errors", errors.len());
+        eprintln!("Found {} errors.", errors.len());
     }
     None
 }
@@ -454,7 +454,7 @@ pub fn fmt(file: &Path, check: bool, output: FmtOutput) -> ExitCode {
             let mut sm = SourceMap::default();
             sm.add(file.to_path_buf(), src);
             for d in &errors {
-                eprintln!("{}\n", d.render(&sm));
+                eprintln!("{}\n", d.render_stderr("error", &sm));
             }
             eprintln!(
                 "error: cannot format `{}` because it has syntax errors",

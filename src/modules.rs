@@ -135,10 +135,13 @@ pub fn load_with(
     cache: Option<&mut ParseCache>,
 ) -> Results<(ModuleGraph, Vec<Diag>)> {
     let entry = std::fs::canonicalize(entry).map_err(|e| {
-        vec![Diag::new(
-            Span::default(),
-            format!("cannot open `{}`: {e}", entry.display()),
-        )]
+        vec![
+            Diag::new(
+                Span::default(),
+                format!("I could not open `{}`: {e}.", entry.display()),
+            )
+            .with_title("FILE NOT FOUND"),
+        ]
     })?;
     let entry_dir = entry.parent().unwrap().to_path_buf();
     let mut loader = Loader {
@@ -201,8 +204,9 @@ impl Loader<'_> {
         .map_err(|e| {
             Diag::new(
                 from.unwrap_or_default(),
-                format!("cannot read module `{}`: {e}", path.display()),
+                format!("I could not read module `{}`: {e}.", path.display()),
             )
+            .with_title("IMPORT PROBLEM")
         })?;
         let file = self.sm.add(path.to_path_buf(), text);
         let text = &self.sm.file(file).text;
@@ -232,6 +236,7 @@ impl Loader<'_> {
         });
         let imports: Vec<_> = self.graph.modules[idx].ast.imports().cloned().collect();
         let dir = path.parent().unwrap().to_path_buf();
+        let mut import_spans: HashMap<String, Span> = HashMap::new();
         for im in imports {
             let root = &mut self.root;
             let entry_dir = &self.entry_dir;
@@ -239,31 +244,39 @@ impl Loader<'_> {
                 root.get_or_insert_with(|| find_root(entry_dir)).clone()
             });
             let Some(target) = target else {
-                let msg = if is_system_import(&im.path) {
-                    format!(
-                        "cannot resolve import `{}`: neither `$NC_HOME` nor `$HOME` is set, so the NC home cannot be found",
-                        im.path
+                let d = if is_system_import(&im.path) {
+                    Diag::new(
+                        im.span,
+                        format!("I cannot resolve the system import `{}`.", im.path),
+                    )
+                    .with_title("IMPORT PROBLEM")
+                    .with_hint(
+                        "Neither `$NC_HOME` nor `$HOME` is set, so I cannot locate the NC standard library.",
                     )
                 } else {
-                    format!(
-                        "cannot resolve import `{}`: no `.nc/config.toml` found in `{}` or any parent directory",
-                        im.path,
-                        self.entry_dir.display()
+                    Diag::new(
+                        im.span,
+                        format!(
+                            "I cannot resolve the project import `{}` because no `.nc/config.toml` was found in `{}` or any parent directory.",
+                            im.path,
+                            self.entry_dir.display()
+                        ),
                     )
+                    .with_title("IMPORT PROBLEM")
+                    .with_hint("Run `ncc init` at your project root, or use a relative path starting with `./` or `../`.")
                 };
-                self.errors.push(Diag::new(im.span, msg));
+                self.errors.push(d);
                 continue;
             };
             let Ok(target) = std::fs::canonicalize(&target) else {
                 self.errors.push(
                     Diag::new(
                         im.span,
-                        format!(
-                            "cannot find module `{}` (looked for `{}`)",
-                            im.path,
-                            target.display()
-                        ),
+                        format!("I cannot find a module for `{}`.", im.path),
                     )
+                    .with_title("MISSING MODULE")
+                    .with_detail(format!("I looked for it at:\n\n    {}", target.display()))
+                    .with_hint("Check the spelling of the import path, or create that `.nc` file.")
                     .with_code(
                         crate::diag::codes::MISSING_MODULE,
                         &[&im.path, &target.to_string_lossy()],
@@ -271,15 +284,23 @@ impl Loader<'_> {
                 );
                 continue;
             };
-            if self.graph.modules[idx].imports.contains_key(&im.alias) {
-                self.errors.push(Diag::new(
-                    im.span,
-                    format!("duplicate import alias `{}`", im.alias),
-                ));
+            if let Some(&prev) = import_spans.get(&im.alias) {
+                self.errors.push(
+                    Diag::new(
+                        im.span,
+                        format!("The import alias `{}` is already used in this file.", im.alias),
+                    )
+                    .with_title("DUPLICATE IMPORT")
+                    .with_related(prev, format!("`{}` was first imported here", im.alias))
+                    .with_hint(
+                        "Give one of these imports a different alias after `as`, or remove the duplicate.",
+                    ),
+                );
                 continue;
             }
             match self.load_one(&target, Some(im.span)) {
                 Ok(m) => {
+                    import_spans.insert(im.alias.clone(), im.span);
                     self.graph.modules[idx].imports.insert(im.alias.clone(), m);
                 }
                 Err(d) => self.errors.push(d),

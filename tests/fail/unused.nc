@@ -1,4 +1,4 @@
-// expect: return value of function not used (type `str`); assign it to `_` to discard it
+// expect: The return value of this function call (of type `str`) is not used.
 fn hello() str {
   return "x"
 }

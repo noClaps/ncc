@@ -1,4 +1,4 @@
-// expect: this expression always panics: key not found in map
+// expect: This expression always panics: key not found in map.
 fn g([str]int m) int {
   return m["x"]
 }

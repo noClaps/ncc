@@ -119,9 +119,15 @@ pub(super) fn warnings(
             }
         }
     }
-    let msg = "unreachable branch: earlier branches match every value it matches";
+    let msg =
+        "This branch can never run because earlier branches already match every value it handles.";
     for arm in unreachable_arms(a, &a.sm.file(fid).text, module) {
-        out.push(warn(crate::diag::Diag::new(arm, msg), UNREACHABLE_BRANCH));
+        out.push(warn(
+            crate::diag::Diag::new(arm, msg)
+                .with_title("UNREACHABLE BRANCH")
+                .with_hint("Remove this branch, or move it above the earlier branch that already matches it."),
+            UNREACHABLE_BRANCH,
+        ));
     }
     out
 }
@@ -258,20 +264,7 @@ pub(super) fn add_import(text: &str, module: &ast::Module, path: &str, alias: &s
     TextEdit::new(Range::new(p, p), ins)
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i; b.len() + 1];
-        for j in 1..=b.len() {
-            let sub = prev[j - 1] + usize::from(a[i - 1] != b[j - 1]);
-            cur[j] = sub.min(prev[j] + 1).min(cur[j - 1] + 1);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
-}
+use crate::diag::levenshtein;
 
 /// A default value for a field of the given type, for "add missing fields".
 fn default_value(types: &crate::types::Types, ty: crate::types::TyId) -> String {

@@ -8,16 +8,29 @@ use super::*;
 impl Checker {
     fn add_sym(&mut self, m: usize, name: &str, sym: Sym, public: bool, span: Span) -> Result<()> {
         if builtin_type(name).is_some() {
-            return err(
+            return Err(Diag::new(
                 span,
-                format!("`{name}` is a builtin type and cannot be redefined"),
-            );
+                format!("`{name}` is a builtin type and cannot be redefined."),
+            )
+            .with_title("RESERVED TYPE NAME")
+            .with_hint(format!("Choose a different name than `{name}`.")));
         }
         if self.is_alias(m, name) {
-            return err(span, format!("`{name}` is already used as a module alias"));
+            return Err(Diag::new(
+                span,
+                format!("`{name}` is already used as a module alias in this file."),
+            )
+            .with_title("DUPLICATE NAME")
+            .with_hint("Rename either this declaration or the import/extern alias."));
         }
         if self.mods[m].syms.contains_key(name) {
-            return err(span, format!("`{name}` is already defined in this module"));
+            return Err(
+                Diag::new(span, format!("`{name}` is already defined in this module."))
+                    .with_title("DUPLICATE DEFINITION")
+                    .with_hint(format!(
+                        "Rename one of the `{name}` declarations so each has a unique name."
+                    )),
+            );
         }
         self.mods[m]
             .syms
@@ -50,9 +63,12 @@ impl Checker {
                     let ty = self.types.new_named(t.name.clone(), VOID);
                     self.add_sym(m, &t.name, Sym::Type(ty), t.public, t.span)
                 }
-                ast::Item::Extern(e) if self.is_alias(m, &e.alias) => {
-                    err(e.span, format!("duplicate alias `{}`", e.alias))
-                }
+                ast::Item::Extern(e) if self.is_alias(m, &e.alias) => Err(Diag::new(
+                    e.span,
+                    format!("The alias `{}` is already used in this module.", e.alias),
+                )
+                .with_title("DUPLICATE ALIAS")
+                .with_hint("Give this `extern` block a different alias after `as`.")),
                 ast::Item::Extern(e) => {
                     self.mods[m].externs.insert(e.alias.clone(), HashMap::new());
                     Ok(())
@@ -146,10 +162,12 @@ impl Checker {
                         let mut cur = under;
                         while let TyKind::Named(n) = self.types.kind(cur).clone() {
                             if seen.contains(&cur) {
-                                return err(
+                                return Err(Diag::new(
                                     t.span,
-                                    format!("type `{}` is defined in terms of itself", t.name),
-                                );
+                                    format!("Type `{}` is defined in terms of itself.", t.name),
+                                )
+                                .with_title("CYCLIC TYPE")
+                                .with_hint("Break the cycle by wrapping the recursive reference in a `struct` or `enum`."));
                             }
                             seen.push(cur);
                             cur = self.types.named[n as usize].underlying;
@@ -243,8 +261,14 @@ impl Checker {
                             });
                             let tab = self.mods[m].externs.get_mut(&e.alias).unwrap();
                             if tab.insert(f.sig.name.clone(), id).is_some() {
-                                let msg = format!("duplicate extern function `{}`", f.sig.name);
-                                return err(f.sig.span, msg);
+                                return Err(Diag::new(
+                                    f.sig.span,
+                                    format!(
+                                        "Extern function `{}` is defined more than once in `{}`.",
+                                        f.sig.name, e.alias
+                                    ),
+                                )
+                                .with_title("DUPLICATE DEFINITION"));
                             }
                         }
                     }
@@ -270,13 +294,17 @@ impl Checker {
     pub(super) fn check_finite(&self, ty: TyId, span: Span) -> Result<()> {
         let fields = &self.types.struct_def(ty).unwrap().fields;
         if (fields.iter()).any(|f| self.types.contains_by_value(f.1, ty, false, &mut vec![])) {
-            return err(
+            let ts = self.types.show(ty);
+            return Err(Diag::new(
                 span,
                 format!(
-                    "struct `{}` contains itself and would have infinite size",
-                    self.types.show(ty)
+                    "Struct `{ts}` contains itself by value, which would give it infinite size."
                 ),
-            );
+            )
+            .with_title("INFINITE TYPE")
+            .with_hint(format!(
+                "Make the recursive field optional (`{ts}?`) or store it in an array (`{ts}[]`)."
+            )));
         }
         Ok(())
     }
@@ -290,13 +318,24 @@ impl Checker {
     ) -> Result<()> {
         let mut fields = Vec::new();
         for (k, f) in s.fields.iter().enumerate() {
-            if s.fields[..k].iter().any(|g| g.name == f.name) {
-                return err(f.span, format!("duplicate field `{}`", f.name));
+            if let Some(prev) = s.fields[..k].iter().find(|g| g.name == f.name) {
+                return Err(Diag::new(
+                    f.span,
+                    format!(
+                        "Struct `{}` has more than one field named `{}`.",
+                        s.name, f.name
+                    ),
+                )
+                .with_title("DUPLICATE FIELD")
+                .with_related(prev.span, format!("`{}` was first defined here", f.name)));
             }
             let t = self.resolve_type(&f.ty, m, tp)?;
             if !self.storable(t) {
                 let ts = self.types.show(t);
-                return err(f.span, format!("struct fields cannot have type `{ts}`"));
+                return Err(
+                    Diag::new(f.span, format!("Struct fields cannot have type `{ts}`."))
+                        .with_title("INVALID FIELD TYPE"),
+                );
             }
             fields.push((f.name.clone(), t));
         }
@@ -322,8 +361,16 @@ impl Checker {
     ) -> Result<()> {
         let mut variants = Vec::new();
         for (k, v) in e.variants.iter().enumerate() {
-            if e.variants[..k].iter().any(|w| w.name == v.name) {
-                return err(v.span, format!("duplicate enum member `{}`", v.name));
+            if let Some(prev) = e.variants[..k].iter().find(|w| w.name == v.name) {
+                return Err(Diag::new(
+                    v.span,
+                    format!(
+                        "Enum `{}` has more than one variant named `{}`.",
+                        e.name, v.name
+                    ),
+                )
+                .with_title("DUPLICATE VARIANT")
+                .with_related(prev.span, format!("`{}` was first defined here", v.name)));
             }
             let ts = (v.payload.iter())
                 .map(|t| self.resolve_type(t, m, tp))
@@ -357,10 +404,14 @@ impl Checker {
                 self.types.kind(t),
                 TyKind::Void | TyKind::Never | TyKind::Fut(_)
             ) {
-                return err(
+                return Err(Diag::new(
                     p.span,
-                    format!("parameters cannot have type `{}`", self.types.show(t)),
-                );
+                    format!(
+                        "Function parameters cannot have type `{}`.",
+                        self.types.show(t)
+                    ),
+                )
+                .with_title("INVALID PARAMETER TYPE"));
             }
             params.push(t);
         }
@@ -370,7 +421,13 @@ impl Checker {
             _ => ret,
         };
         if matches!(self.types.kind(value), TyKind::Fut(_)) {
-            return err(sig.span, "futures cannot be returned from functions");
+            return Err(
+                Diag::new(sig.span, "Futures cannot be returned from functions.")
+                    .with_title("INVALID RETURN TYPE")
+                    .with_hint(
+                        "Use `await` inside the function and return the awaited value instead.",
+                    ),
+            );
         }
         Ok((params, ret))
     }
@@ -462,11 +519,25 @@ impl Checker {
         let end = if self.errors.len() > before || !flow::block_completes(&body) {
             Ok(())
         } else if ret == NEVER {
-            let msg = format!("function `{name}` is declared `never` but can return");
-            err(sig.span, msg)
+            Err(Diag::new(
+                sig.span,
+                format!("Function `{name}` is declared `never`, but its body can reach the end."),
+            )
+            .with_title("NEVER FUNCTION RETURNS")
+            .with_hint("Make sure every path diverges (loops forever or calls a `never` function), or change the return type."))
         } else if needs_value {
-            let msg = format!("function `{name}` does not return a value on every path");
-            err(sig.span, msg)
+            let ret_ty = match self.types.kind(ret) {
+                TyKind::ErrU(i) => self.types.show(*i),
+                _ => self.types.show(ret),
+            };
+            Err(Diag::new(
+                sig.span,
+                format!("Function `{name}` does not return a value on every path."),
+            )
+            .with_title("MISSING RETURN")
+            .with_hint(format!(
+                "Add a `return <value>` of type `{ret_ty}` for every path through `{name}`."
+            )))
         } else {
             Ok(())
         };

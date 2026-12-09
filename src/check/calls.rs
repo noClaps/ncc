@@ -102,9 +102,12 @@ impl Checker {
                     .collect::<Result<_>>()?;
                 Ok(Some(self.instantiate_fn(dm, decl, args, e.span)?))
             }
-            Some((_, Sym::Fn { func: Some(_), .. })) => {
-                err(e.span, format!("`{name}` is not generic"))
-            }
+            Some((_, Sym::Fn { func: Some(_), .. })) => Err(Diag::new(
+                e.span,
+                format!("`{name}` is not a generic function, so it does not take type arguments."),
+            )
+            .with_title("UNEXPECTED TYPE ARGUMENTS")
+            .with_hint(format!("Call it without `<...>`: `{name}(...)`."))),
             _ => Ok(None),
         }
     }
@@ -117,10 +120,17 @@ impl Checker {
                 let m = self.module();
                 if let Some(tab) = self.mods[m].externs.get(&alias) {
                     let Some(&id) = tab.get(name) else {
-                        return err(
+                        let suggestions =
+                            crate::diag::suggest_similar(name, tab.keys().map(String::as_str));
+                        let mut d = Diag::new(
                             span,
-                            format!("extern block `{alias}` has no function `{name}`"),
-                        );
+                            format!("Extern block `{alias}` has no function named `{name}`."),
+                        )
+                        .with_title("UNKNOWN EXTERN FUNCTION");
+                        if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                            d = d.with_detail(detail);
+                        }
+                        return Err(d);
                     };
                     let x = &self.externs[id];
                     let (ps, r) = (x.params.clone(), x.ret);
@@ -137,12 +147,14 @@ impl Checker {
                         return Ok(self.direct_target(f, name, span));
                     }
                     Some((_, Sym::Fn { func: None, .. })) => {
-                        return err(
+                        return Err(Diag::new(
                             span,
                             format!(
-                                "generic function `{alias}.{name}` requires explicit type arguments"
+                                "The generic function `{alias}.{name}` requires explicit type arguments."
                             ),
-                        );
+                        )
+                        .with_title("MISSING TYPE ARGUMENTS")
+                        .with_hint(format!("Write `{alias}.{name}<...>(...)`.")));
                     }
                     _ => {}
                 }
@@ -179,10 +191,17 @@ impl Checker {
         let v = self.check_expr(callee, None)?;
         match self.types.kind(v.ty).clone() {
             TyKind::Fn(ps, r) => Ok(Target::Call(Callee::Value(Box::new(v)), ps, r)),
-            _ => err(
-                span,
-                format!("`{}` is not a function", self.types.show(v.ty)),
-            ),
+            _ => {
+                let ts = self.types.show(v.ty);
+                Err(Diag::new(
+                    span,
+                    format!(
+                        "This value has type `{ts}`, which is not a function and cannot be called."
+                    ),
+                )
+                .with_title("NOT A FUNCTION")
+                .with_label(format!("has type `{ts}`")))
+            }
         }
     }
 
@@ -196,14 +215,55 @@ impl Checker {
             Target::Call(_, ps, _) | Target::Variant(_, _, ps) => ps.clone(),
         };
         if params.len() != args.len() {
-            return err(
+            let title = if args.len() > params.len() {
+                "TOO MANY ARGUMENTS"
+            } else {
+                "TOO FEW ARGUMENTS"
+            };
+            let noun = if params.len() == 1 {
+                "argument"
+            } else {
+                "arguments"
+            };
+            let mut d = Diag::new(
                 callee.span,
                 format!(
-                    "expected {} argument(s), found {}",
+                    "This call expects {} {noun}, but got {}.",
                     params.len(),
                     args.len()
                 ),
-            );
+            )
+            .with_title(title)
+            .with_label(format!(
+                "expected {} {noun}, got {}",
+                params.len(),
+                args.len()
+            ));
+            match &target {
+                Target::Call(Callee::Direct(f), ..) => {
+                    if let Some(&def) = self.ix.fn_spans.get(f) {
+                        d = d.with_related(def, "function defined here");
+                    }
+                }
+                Target::Call(Callee::Extern(id), ..) => {
+                    if let Some((def, _)) = self.ix.extern_decls.get(id) {
+                        d = d.with_related(*def, "extern function declared here");
+                    }
+                }
+                Target::Variant(ty, idx, _) => {
+                    if let Some(sp) = self
+                        .ix
+                        .index
+                        .variant_spans
+                        .get(ty)
+                        .and_then(|v| v.get(*idx))
+                    {
+                        d = d.with_related(*sp, "enum variant defined here");
+                    }
+                }
+                _ => {}
+            }
+            return Err(d);
         }
         if let Target::Call(Callee::Direct(f), ..) = &target {
             self.idx_call(*f, callee, args);
@@ -212,7 +272,9 @@ impl Checker {
         for (a, p) in args.iter().zip(&params) {
             let x = self.expect_expr(a, *p)?;
             if matches!(self.types.kind(x.ty), TyKind::Fut(_)) {
-                return err(a.span, "futures cannot be passed to functions");
+                return Err(Diag::new(a.span, "Futures cannot be passed to functions.")
+                    .with_title("INVALID ARGUMENT")
+                    .with_hint("Use `await` on the future first to pass its result."));
             }
             xs.push(x);
         }
@@ -235,10 +297,11 @@ impl Checker {
         if let Some(alias) = self.module_alias(base)? {
             let m = self.module();
             if self.mods[m].externs.contains_key(&alias) {
-                return err(
+                return Err(Diag::new(
                     span,
-                    format!("extern functions must be called: `{alias}.{name}(...)`"),
-                );
+                    format!("Extern functions cannot be used as values; call `{alias}.{name}(...)` directly."),
+                )
+                .with_title("INVALID EXTERN USE"));
             }
             return match self.lookup_sym(m, Some(&alias), name, span)? {
                 Some((_, Sym::Globals(list))) => {
@@ -246,37 +309,51 @@ impl Checker {
                     self.idx_global_ref(g, span);
                     let ty = self.globals[g].ty;
                     if matches!(self.types.kind(ty), TyKind::Mutex(_)) {
-                        return err(
+                        return Err(Diag::new(
                             span,
-                            "mutexes from other modules cannot be accessed directly",
-                        );
+                            "Mutexes from other modules cannot be accessed directly.",
+                        )
+                        .with_title("MUTEX ACCESS")
+                        .with_hint(
+                            "Expose a `pub fn` in that module that locks the mutex internally.",
+                        ));
                     }
                     Ok(Expr::new(EK::Var(VarRef::Global(g)), ty, span))
                 }
                 Some((_, Sym::Fn { func: Some(f), .. })) => Ok(self.fn_ref(f, name, span)),
-                Some((_, Sym::Fn { func: None, .. })) => err(
+                Some((_, Sym::Fn { func: None, .. })) => Err(Diag::new(
                     span,
-                    format!("generic function `{alias}.{name}` requires explicit type arguments"),
+                    format!(
+                        "The generic function `{alias}.{name}` requires explicit type arguments."
+                    ),
+                )
+                .with_title("MISSING TYPE ARGUMENTS")
+                .with_hint(format!("Write `{alias}.{name}<...>(...)`."))),
+                _ => Err(
+                    Diag::new(span, format!("`{alias}.{name}` is a type, not a value."))
+                        .with_title("NAMING ERROR"),
                 ),
-                _ => err(span, format!("`{alias}.{name}` is a type, not a value")),
             };
         }
         if let Some(ty) = self.type_path(base)? {
             let Some(def) = self.types.enum_def(ty).cloned() else {
-                return err(
+                return Err(Diag::new(
                     span,
-                    format!("`{}` is a type, not a value", self.types.show(ty)),
-                );
+                    format!("`{}` is a type, not a value.", self.types.show(ty)),
+                )
+                .with_title("NAMING ERROR"));
             };
             let idx = self.enum_variant(ty, name, span)?;
             if !def.variants[idx].1.is_empty() {
-                return err(
+                return Err(Diag::new(
                     span,
                     format!(
-                        "`{}.{name}` holds a value; construct it with `{}.{name}(...)`",
-                        def.name, def.name
+                        "`{}.{name}` carries a payload and must be constructed like a call.",
+                        def.name
                     ),
-                );
+                )
+                .with_title("MISSING PAYLOAD")
+                .with_hint(format!("Write `{}.{name}(...)`.", def.name)));
             }
             self.idx_variant_ref(ty, idx, span);
             return Ok(Expr::new(EK::Variant(idx, vec![]), ty, span));
@@ -291,10 +368,23 @@ impl Checker {
                         self.idx_field_ref(b.ty, idx, span);
                         Ok(Expr::new(EK::Field(Box::new(b), idx), ty, span))
                     }
-                    None => err(
-                        span,
-                        format!("`{}` has no field `{name}`", self.types.show(b.ty)),
-                    ),
+                    None => {
+                        let ts = self.types.show(b.ty);
+                        let suggestions = crate::diag::suggest_similar(
+                            name,
+                            fields.iter().map(|(n, _)| n.as_str()),
+                        );
+                        let mut d = Diag::new(span, format!("`{ts}` has no field named `{name}`."))
+                            .with_title("UNKNOWN FIELD")
+                            .with_label(format!("no field `{name}` on `{ts}`"));
+                        if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                            d = d.with_detail(detail);
+                        }
+                        if let Some(&def) = self.ix.type_spans.get(&b.ty) {
+                            d = d.with_related(def, format!("`{ts}` is defined here"));
+                        }
+                        Err(d)
+                    }
                 }
             }
             TyKind::Array(_) | TyKind::Fixed(..) | TyKind::Str | TyKind::Map(..)
@@ -302,17 +392,24 @@ impl Checker {
             {
                 Ok(Expr::new(EK::Len(Box::new(b)), UINT, span))
             }
-            TyKind::Named(_) => err(
-                span,
-                format!(
-                    "`{}` is a named type; convert it with `@as` to access `.{name}`",
-                    self.types.show(b.ty)
-                ),
-            ),
-            _ => err(
-                span,
-                format!("`{}` has no member `{name}`", self.types.show(b.ty)),
-            ),
+            TyKind::Named(_) => {
+                let ts = self.types.show(b.ty);
+                let under = self.types.show(self.types.base(b.ty));
+                Err(Diag::new(
+                    span,
+                    format!("`{ts}` is a nominal type, so `.{name}` cannot be accessed directly."),
+                )
+                .with_title("UNKNOWN MEMBER")
+                .with_hint(format!(
+                    "Convert it to its underlying type first with `@as({under}, ...).{name}`."
+                )))
+            }
+            _ => {
+                let ts = self.types.show(b.ty);
+                Err(Diag::new(span, format!("`{ts}` has no member `{name}`."))
+                    .with_title("UNKNOWN MEMBER")
+                    .with_label(format!("`{ts}` has no `.{name}`")))
+            }
         }
     }
 
@@ -329,9 +426,20 @@ impl Checker {
     ) -> Result<Vec<T>> {
         let def = self.types.struct_def(sty).cloned().unwrap();
         let mut vals: Vec<Option<T>> = def.fields.iter().map(|_| None).collect();
+        let mut set_spans: Vec<Option<Span>> = def.fields.iter().map(|_| None).collect();
         for (name, v, fsp) in fields {
             let Some(i) = def.fields.iter().position(|(n, _)| n == name) else {
-                return err(*fsp, format!("`{}` has no field `{name}`", def.name));
+                let suggestions =
+                    crate::diag::suggest_similar(name, def.fields.iter().map(|(n, _)| n.as_str()));
+                let mut d = Diag::new(*fsp, format!("`{}` has no field named `{name}`.", def.name))
+                    .with_title("UNKNOWN FIELD");
+                if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                    d = d.with_detail(detail);
+                }
+                if let Some(&def_sp) = self.ix.type_spans.get(&sty) {
+                    d = d.with_related(def_sp, format!("`{}` is defined here", def.name));
+                }
+                return Err(d);
             };
             // `.name`: the field reference covers the dot and the name
             let name_span = Span {
@@ -339,14 +447,29 @@ impl Checker {
                 ..*fsp
             };
             self.idx_field_ref(sty, i, name_span);
-            if vals[i].is_some() {
-                return err(*fsp, format!("field `{name}` {repeated}"));
+            if let Some(prev) = set_spans[i] {
+                return Err(Diag::new(*fsp, format!("Field `{name}` {repeated}."))
+                    .with_title("DUPLICATE FIELD")
+                    .with_related(prev, format!("`.{name}` was already set here")));
             }
+            set_spans[i] = Some(*fsp);
             vals[i] = Some(check(self, v, def.fields[i].1)?);
         }
         (vals.into_iter().zip(&def.fields))
-            .map(|(v, (name, _))| {
-                v.ok_or_else(|| Diag::new(span, missing.1(name)).with_code(missing.0, &[name]))
+            .map(|(v, (name, fty))| {
+                v.ok_or_else(|| {
+                    let mut d = Diag::new(span, missing.1(name))
+                        .with_title("MISSING FIELD")
+                        .with_hint(format!(
+                            "Add `.{name} = ...` (of type `{}`).",
+                            self.types.show(*fty)
+                        ))
+                        .with_code(missing.0, &[name]);
+                    if let Some(&def_sp) = self.ix.type_spans.get(&sty) {
+                        d = d.with_related(def_sp, format!("`{}` is defined here", def.name));
+                    }
+                    d
+                })
             })
             .collect()
     }

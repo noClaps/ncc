@@ -5,7 +5,7 @@ mod stmt;
 mod types;
 
 use crate::ast::*;
-use crate::diag::{Diag, Result, Span, err};
+use crate::diag::{Diag, Result, Span};
 use crate::lexer::{StrPart, Tok, Token};
 
 pub const KEYWORDS: &[&str] = &[
@@ -220,24 +220,28 @@ impl Parser {
         if self.at(t) {
             Ok(self.bump())
         } else {
-            err(
+            Err(Diag::new(
                 self.span(),
                 format!(
-                    "expected {}, found {}",
+                    "I expected {}, but found {}.",
                     t.describe(),
                     self.peek().describe()
                 ),
             )
+            .with_title("SYNTAX PROBLEM")
+            .with_label(format!("expected {} here", t.describe())))
         }
     }
     fn expect_kw(&mut self, kw: &str) -> Result<()> {
         if self.eat_kw(kw) {
             Ok(())
         } else {
-            err(
+            Err(Diag::new(
                 self.span(),
-                format!("expected `{kw}`, found {}", self.peek().describe()),
+                format!("I expected `{kw}`, but found {}.", self.peek().describe()),
             )
+            .with_title("SYNTAX PROBLEM")
+            .with_label(format!("expected `{kw}` here")))
         }
     }
     /// Expect `>`, splitting `>>` / `>=` tokens when needed.
@@ -252,7 +256,15 @@ impl Parser {
                 tok.span.start += 1;
                 Ok(())
             }
-            t => err(self.span(), format!("expected `>`, found {}", t.describe())),
+            t => Err(Diag::new(
+                self.span(),
+                format!(
+                    "I expected `>` to close the generic list, but found {}.",
+                    t.describe()
+                ),
+            )
+            .with_title("SYNTAX PROBLEM")
+            .with_label("expected `>` here")),
         }
     }
     fn ident(&mut self) -> Result<(String, Span)> {
@@ -261,10 +273,11 @@ impl Parser {
                 let sp = self.bump();
                 Ok((s, sp))
             }
-            t => err(
+            t => Err(Diag::new(
                 self.span(),
-                format!("expected identifier, found {}", t.describe()),
-            ),
+                format!("I expected an identifier, but found {}.", t.describe()),
+            )
+            .with_title("SYNTAX PROBLEM")),
         }
     }
     /// An identifier, or `_`.
@@ -309,10 +322,15 @@ impl Parser {
                 Ok(())
             }
             Tok::RBrace | Tok::Eof => Ok(()),
-            t => err(
+            t => Err(Diag::new(
                 self.span(),
-                format!("expected end of statement, found {}", t.describe()),
-            ),
+                format!(
+                    "I expected the end of the statement, but found {}.",
+                    t.describe()
+                ),
+            )
+            .with_title("SYNTAX PROBLEM")
+            .with_hint("Put each statement on its own line.")),
         }
     }
 
@@ -389,12 +407,15 @@ impl Parser {
             // report the bracket that was left open rather than the token after it
             let d = match open.iter().rev().find(|&&b| b < i) {
                 Some(&b) => {
-                    let what = match self.toks[b].tok {
-                        Tok::LParen => "(",
-                        Tok::LBracket => "[",
-                        _ => "{",
+                    let (what, close) = match self.toks[b].tok {
+                        Tok::LParen => ("(", ")"),
+                        Tok::LBracket => ("[", "]"),
+                        _ => ("{", "}"),
                     };
-                    Diag::new(self.toks[b].span, format!("this `{what}` is never closed"))
+                    Diag::new(self.toks[b].span, format!("This `{what}` is never closed."))
+                        .with_title("UNCLOSED DELIMITER")
+                        .with_label(format!("opened here without a matching `{close}`"))
+                        .with_hint(format!("Add a matching `{close}` to close this `{what}`."))
                 }
                 None => d,
             };
@@ -425,7 +446,9 @@ impl Parser {
         let public = self.eat_kw("pub");
         if self.at_kw("import") {
             if public {
-                return err(start, "imports cannot be `pub`");
+                return Err(Diag::new(start, "Imports cannot be marked `pub`.")
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint("Remove `pub` from this `import` block."));
             }
             self.bump();
             self.expect(&Tok::LBrace)?;
@@ -449,7 +472,9 @@ impl Parser {
         }
         let item = if self.at_kw("extern") {
             if public {
-                return err(start, "extern blocks cannot be `pub`");
+                return Err(Diag::new(start, "Extern blocks cannot be marked `pub`.")
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint("Remove `pub` from this `extern` block."));
             }
             self.bump();
             let path = self.plain_string("extern path")?;
@@ -460,7 +485,14 @@ impl Parser {
             let mut fns = Vec::new();
             while !self.at(&Tok::RBrace) {
                 if self.at_kw("pub") {
-                    return err(self.span(), "functions in extern blocks cannot be `pub`");
+                    return Err(Diag::new(
+                        self.span(),
+                        "Functions in `extern` blocks cannot be marked `pub`.",
+                    )
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint(
+                        "Wrap an extern function in a `pub fn` if you want to re-export it.",
+                    ));
                 }
                 self.expect_kw("fn")?;
                 let sig = self.fn_sig(true)?;
@@ -531,7 +563,9 @@ impl Parser {
             Item::Fn(FnDecl { sig, body, public })
         } else if self.at_kw("test") {
             if public {
-                return err(start, "tests cannot be `pub`");
+                return Err(Diag::new(start, "Tests cannot be marked `pub`.")
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint("Remove `pub` from this `test` block."));
             }
             self.bump();
             let name_span = self.span();
@@ -546,7 +580,9 @@ impl Parser {
         } else {
             let stmt = self.stmt(public)?;
             if public && !matches!(stmt.kind, StmtKind::VarDecl { .. }) {
-                return err(start, "only declarations can be `pub`");
+                return Err(Diag::new(start, "Only declarations can be marked `pub`.")
+                    .with_title("SYNTAX PROBLEM")
+                    .with_hint("`pub` can be placed on top-level `fn`, `struct`, `enum`, `type`, or variable declarations."));
             }
             Item::Stmt(stmt)
         };
@@ -580,12 +616,17 @@ impl Parser {
         match t {
             Tok::Str(parts) => match parts.as_slice() {
                 [StrPart::Lit(s)] => Ok(s.clone()),
-                _ => err(sp, format!("{what} must be a plain string literal")),
+                _ => Err(
+                    Diag::new(sp, format!("A {what} must be a plain string literal."))
+                        .with_title("SYNTAX PROBLEM")
+                        .with_hint("Remove any `{...}` interpolation from this string."),
+                ),
             },
-            t => err(
+            t => Err(Diag::new(
                 sp,
-                format!("expected {what} string, found {}", t.describe()),
-            ),
+                format!("I expected a {what} string, but found {}.", t.describe()),
+            )
+            .with_title("SYNTAX PROBLEM")),
         }
     }
 

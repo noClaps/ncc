@@ -24,7 +24,6 @@ pub use val::{Val, fmt_float};
 
 pub struct Evaluator<'p> {
     p: &'p Program,
-    sm: &'p SourceMap,
     pure: Vec<bool>,
     fuel: u64,
     depth: usize,
@@ -110,10 +109,9 @@ fn stmt_pure(s: &Stmt) -> bool {
 }
 
 impl<'p> Evaluator<'p> {
-    pub fn new(p: &'p Program, sm: &'p SourceMap) -> Self {
+    pub fn new(p: &'p Program, _sm: &'p SourceMap) -> Self {
         Evaluator {
             p,
-            sm,
             pure: purity(p),
             fuel: 0,
             depth: 0,
@@ -225,12 +223,14 @@ impl<'p> Evaluator<'p> {
     }
 
     fn panic_diag(&self, at: Span, msg: &str, inner: Span) -> Diag {
-        let mut text = format!("this expression always panics: {msg}");
+        let mut d = Diag::new(at, format!("This expression always panics: {msg}."))
+            .with_title("COMPILE-TIME PANIC")
+            .with_label(msg);
         if !(inner.file == at.file && inner.start >= at.start && inner.end <= at.end) {
-            // the panic happens elsewhere (e.g. inside a called function): say where
-            text += &format!(" ({})", self.sm.location(inner));
+            // the panic happens elsewhere (e.g. inside a called function): point to it
+            d = d.with_related(inner, format!("the panic ({msg}) happens here"));
         }
-        Diag::new(at, text)
+        d
     }
 
     fn fold_block(&mut self, b: &mut Block, locals: &[Local], consts: &mut HashMap<LocalId, Val>) {

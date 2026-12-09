@@ -1,7 +1,7 @@
-expected `int`, found `str`
-expected `str`, found `int`
-operator `+` requires both operands to have the same type, found `int` and `str`
-unknown name `undefined_fn`
-expected `int`, found `bool`
-this expression always panics: division by zero
-this expression always panics: integer overflow
+I expected `int`, but found `str`.
+I expected `str`, but found `int`.
+The `+` operator needs both sides to have the same type, but found `int` and `str`.
+I cannot find a variable or function named `undefined_fn`.
+I expected `int`, but found `bool`.
+This expression always panics: division by zero.
+This expression always panics: integer overflow.

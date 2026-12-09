@@ -1,4 +1,4 @@
-// expect: `str` has no member `x` (in instantiation `get_x<str>`)
+// expect: `str` has no member `x`.
 fn get_x<type T>(T v) int {
   return v.x
 }

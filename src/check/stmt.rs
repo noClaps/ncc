@@ -58,14 +58,17 @@ impl Checker {
     pub fn require_throwing(&self, span: Span, what: &str) -> Result<()> {
         let c = self.ctx_ref();
         if !(c.is_main || c.is_test || matches!(self.types.kind(c.ret), TyKind::ErrU(_))) {
-            return err_code(
+            let mut d = Diag::new(
                 span,
-                format!(
-                    "{what} requires the enclosing function to be throwing (add `!` to its return type)"
-                ),
-                codes::NEEDS_THROWING,
-                &[],
-            );
+                format!("{what} can only be used inside a throwing function."),
+            )
+            .with_title("NOT A THROWING FUNCTION")
+            .with_hint("Add `!` to the enclosing function's return type (e.g. `fn f() int!`), or handle the error here with `catch`.")
+            .with_code(codes::NEEDS_THROWING, &[]);
+            if let Some(&fsp) = self.ix.fn_spans.get(&c.func) {
+                d = d.with_related(fsp, "enclosing function does not return an error union");
+            }
+            return Err(d);
         }
         Ok(())
     }
@@ -83,7 +86,11 @@ impl Checker {
             return Ok(None);
         }
         if crate::parser::is_keyword(name) {
-            return err(span, format!("`{name}` is a keyword"));
+            return Err(Diag::new(
+                span,
+                format!("`{name}` is a reserved keyword and cannot be used as a variable name."),
+            )
+            .with_title("RESERVED KEYWORD"));
         }
         if self.at_module_level() {
             let g = self.declare_global(name, ty, mutable, span)?;
@@ -91,7 +98,9 @@ impl Checker {
             Ok(Some(VarRef::Global(g)))
         } else {
             if public {
-                return err(span, "only module-level declarations can be `pub`");
+                return Err(Diag::new(span, "Only module-level declarations can be `pub`.")
+                    .with_title("INVALID VISIBILITY")
+                    .with_hint("Remove `pub`, or move this declaration to the top level of the module."));
             }
             Ok(Some(VarRef::Local(self.declare_local(
                 name,
@@ -119,16 +128,20 @@ impl Checker {
                     let ty = self.resolve_type_here(&t.ty)?;
                     if let TyKind::Fut(_) = self.types.kind(ty) {
                         if *mutable {
-                            return err(span, "futures cannot be mutable");
+                            return Err(Diag::new(span, "Futures cannot be mutable.")
+                                .with_title("INVALID FUTURE")
+                                .with_hint("Remove `mut` from this future declaration."));
                         }
                         if !matches!(value.kind, ast::ExprKind::Async(_)) {
-                            return err(
+                            return Err(Diag::new(
                                 value.span,
-                                "a future can only be declared for an `async` function call",
-                            );
+                                "A future can only be initialized directly with an `async` function call.",
+                            )
+                            .with_title("INVALID FUTURE"));
                         }
                         if *mutex {
-                            return err(span, "futures cannot be placed in a mutex");
+                            return Err(Diag::new(span, "Futures cannot be placed in a `mutex`.")
+                                .with_title("INVALID FUTURE"));
                         }
                     }
                     let v = self.expect_expr(value, ty);
@@ -142,7 +155,8 @@ impl Checker {
                     push(out, SK::Let(var, v?));
                 } else {
                     if *mutex {
-                        return err(span, "a mutex cannot be destructured");
+                        return Err(Diag::new(span, "A `mutex` cannot be destructured.")
+                            .with_title("INVALID DESTRUCTURING"));
                     }
                     let tys = targets
                         .iter()
@@ -169,16 +183,22 @@ impl Checker {
                     let elems = match self.types.kind(v.ty) {
                         TyKind::Tuple(ts) => ts.clone(),
                         TyKind::Opt(_) => {
-                            return err(
+                            return Err(Diag::new(
                                 value.span,
-                                "cannot destructure an optional tuple without first checking for `none`",
-                            );
+                                "I cannot destructure an optional tuple without handling `none` first.",
+                            )
+                            .with_title("TYPE MISMATCH")
+                            .with_hint("Unwrap the optional with `else` or match on it with `if` before destructuring."));
                         }
                         _ => {
-                            return err(
+                            return Err(Diag::new(
                                 value.span,
-                                format!("cannot destructure `{}`", self.types.show(v.ty)),
-                            );
+                                format!(
+                                    "I cannot destructure a value of type `{}`; expected a tuple.",
+                                    self.types.show(v.ty)
+                                ),
+                            )
+                            .with_title("TYPE MISMATCH"));
                         }
                     };
                     let mut parts = Vec::new();
@@ -190,20 +210,28 @@ impl Checker {
                             TyKind::Tuple(sub) if elems.get(i..i + sub.len()) == Some(sub) => {
                                 sub.len()
                             }
-                            _ => return err(t.span, self.destructure_msg(*ty, &elems, i)),
+                            _ => {
+                                return Err(Diag::new(
+                                    t.span,
+                                    self.destructure_msg(*ty, &elems, i),
+                                )
+                                .with_title("TYPE MISMATCH"));
+                            }
                         };
                         parts.push((t, *ty, i, count));
                         i += count;
                     }
                     if i != elems.len() {
-                        return err(
+                        return Err(Diag::new(
                             span,
                             format!(
-                                "tuple has {} elements but only {} are destructured",
+                                "This tuple has {} elements, but only {} are destructured.",
                                 elems.len(),
                                 i
                             ),
-                        );
+                        )
+                        .with_title("DESTRUCTURING MISMATCH")
+                        .with_hint("List a target for every element of the tuple (use `_` to ignore ones you don't need)."));
                     }
                     let mut tgts = Vec::new();
                     for (t, ty, start, count) in parts {
@@ -219,7 +247,11 @@ impl Checker {
                 value,
             } => {
                 let ast::ExprKind::FnLit(sig, body) = &value.kind else {
-                    return err(value.span, "expected a function literal `fn(...) { ... }`");
+                    return Err(Diag::new(
+                        value.span,
+                        "I expected a function literal `fn(...) { ... }` here.",
+                    )
+                    .with_title("TYPE MISMATCH"));
                 };
                 let (fid, fty) = self.check_nested_fn(sig, body, None)?;
                 let var = self.declare_var(name, fty, false, false, *name_span)?;
@@ -236,7 +268,9 @@ impl Checker {
             S::Discard(e) => {
                 let x = self.check_expr_opts(e, None, false)?;
                 if matches!(self.types.kind(x.ty), TyKind::Fut(_)) {
-                    return err(e.span, "futures cannot be discarded; `await` them");
+                    return Err(Diag::new(e.span, "Futures cannot be discarded.")
+                        .with_title("UNHANDLED FUTURE")
+                        .with_hint("Use `await` to wait for the future to complete."));
                 }
                 push(out, SK::Expr(x));
             }
@@ -251,31 +285,55 @@ impl Checker {
                 if !ok {
                     let ty = self.types.show(x.ty);
                     if let TyKind::ErrU(_) = self.types.kind(x.ty) {
-                        return err(
+                        return Err(Diag::new(
                             e.span,
-                            format!("error union `{ty}` must be handled with `catch` or `try`"),
-                        );
+                            format!("This expression returns an error union `{ty}` that is never handled."),
+                        )
+                        .with_title("UNHANDLED ERROR")
+                        .with_label(format!("returns `{ty}`"))
+                        .with_hint("Handle the error with `catch err { ... }` or propagate it with `try`."));
                     }
-                    let msg = if matches!(x.kind, EK::Call(..)) {
-                        format!(
-                            "return value of function not used (type `{ty}`); assign it to `_` to discard it"
+                    let (msg, hint) = if matches!(x.kind, EK::Call(..)) {
+                        (
+                            format!(
+                                "The return value of this function call (of type `{ty}`) is not used."
+                            ),
+                            "Assign it to a variable, or discard it explicitly with `_ = ...`.",
                         )
                     } else {
-                        format!("unused value of type `{ty}`")
+                        (
+                            format!("This expression produces an unused value of type `{ty}`."),
+                            "Assign it to a variable, or discard it explicitly with `_ = ...`.",
+                        )
                     };
-                    return err_code(e.span, msg, codes::UNUSED_VALUE, &[]);
+                    return Err(Diag::new(e.span, msg)
+                        .with_title("UNUSED VALUE")
+                        .with_label(format!("unused `{ty}`"))
+                        .with_hint(hint)
+                        .with_code(codes::UNUSED_VALUE, &[]));
                 }
                 push(out, SK::Expr(x));
             }
             S::Return(v) => {
                 let c = self.ctx_ref();
                 if c.is_main {
-                    return err(span, "`return` outside of a function");
+                    return Err(
+                        Diag::new(span, "`return` can only be used inside a function.")
+                            .with_title("INVALID RETURN"),
+                    );
                 }
                 if c.ret == NEVER {
-                    return err(span, "cannot `return` from a function declared `never`");
+                    return Err(Diag::new(
+                        span,
+                        "I cannot `return` from a function declared `never`.",
+                    )
+                    .with_title("INVALID RETURN")
+                    .with_hint(
+                        "Functions returning `never` must diverge (e.g. loop forever or exit).",
+                    ));
                 }
                 let ret = c.ret;
+                let func = c.func;
                 let target = match self.types.kind(ret) {
                     TyKind::ErrU(i) => *i,
                     _ => ret,
@@ -283,11 +341,36 @@ impl Checker {
                 let x = match v {
                     None if target != VOID => {
                         let ty = self.types.show(target);
-                        return err(span, format!("expected a return value of type `{ty}`"));
+                        let mut d = Diag::new(
+                            span,
+                            format!("I expected a return value of type `{ty}` here."),
+                        )
+                        .with_title("MISSING RETURN VALUE")
+                        .with_hint(format!(
+                            "Write `return <value>` with a value of type `{ty}`."
+                        ));
+                        if let Some(&fsp) = self.ix.fn_spans.get(&func) {
+                            d = d.with_related(
+                                fsp,
+                                format!("function declared to return `{ty}` here"),
+                            );
+                        }
+                        return Err(d);
                     }
                     None => None,
                     Some(v) if target == VOID => {
-                        return err(v.span, "this function does not return a value");
+                        let mut d = Diag::new(
+                            v.span,
+                            "This function does not return a value, so `return` cannot take one.",
+                        )
+                        .with_title("UNEXPECTED RETURN VALUE")
+                        .with_hint(
+                            "Use bare `return`, or add a return type to the function signature.",
+                        );
+                        if let Some(&fsp) = self.ix.fn_spans.get(&func) {
+                            d = d.with_related(fsp, "function declared without a return type here");
+                        }
+                        return Err(d);
                     }
                     Some(v) => Some(self.expect_expr(v, target)?),
                 };
@@ -297,13 +380,13 @@ impl Checker {
                 self.require_throwing(span, "`throw`")?;
                 let x = self.check_expr(e, Some(STR))?;
                 if x.ty != STR && x.ty != ERROR {
-                    return err(
+                    let found = self.types.show(x.ty);
+                    return Err(Diag::new(
                         e.span,
-                        format!(
-                            "can only throw `str` or `error` values, found `{}`",
-                            self.types.show(x.ty)
-                        ),
-                    );
+                        format!("`throw` expects a `str` or `error`, but found `{found}`."),
+                    )
+                    .with_title("TYPE MISMATCH")
+                    .with_label(format!("has type `{found}`")));
                 }
                 push(out, SK::Throw(x));
             }
@@ -319,15 +402,36 @@ impl Checker {
                         .rev()
                         .find(|j| matches!(j.kind, JumpKind::Value(_)))
                     else {
-                        return err(span, "`break` with a value outside of a value assignment");
+                        return Err(Diag::new(
+                            span,
+                            "`break` with a value can only be used inside a value-producing `if`, `else`, or `catch` block.",
+                        )
+                        .with_title("INVALID BREAK"));
                     };
                     (id, Some(self.expect_expr(v, ty)?))
                 } else if let Some(l) = label {
                     let Some(j) = jumps.iter().rev().find(|j| j.label.as_deref() == Some(l)) else {
-                        return err(span, format!("unknown label `{l}`"));
+                        let suggestions = crate::diag::suggest_similar(
+                            l,
+                            jumps.iter().filter_map(|j| j.label.as_deref()),
+                        );
+                        let mut d = Diag::new(
+                            span,
+                            format!("I cannot find an enclosing label named `{l}`."),
+                        )
+                        .with_title("UNKNOWN LABEL");
+                        if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                            d = d.with_detail(detail);
+                        }
+                        return Err(d);
                     };
                     if matches!(j.kind, JumpKind::Value(_)) {
-                        return err(span, format!("breaking out of `{l}` requires a value"));
+                        return Err(Diag::new(
+                            span,
+                            format!("Breaking out of `{l}` requires a value."),
+                        )
+                        .with_title("MISSING BREAK VALUE")
+                        .with_hint("Write `break <value>`."));
                     }
                     (j.id, None)
                 } else {
@@ -336,7 +440,11 @@ impl Checker {
                         .rev()
                         .find(|j| matches!(j.kind, JumpKind::Loop | JumpKind::Lock))
                     else {
-                        return err(span, "`break` outside of a loop");
+                        return Err(Diag::new(
+                            span,
+                            "`break` can only be used inside a loop or `lock` block.",
+                        )
+                        .with_title("INVALID BREAK"));
                     };
                     (j.id, None)
                 };
@@ -347,12 +455,38 @@ impl Checker {
                 let j = match label {
                     Some(l) => match jumps.iter().rev().find(|j| j.label.as_deref() == Some(l)) {
                         Some(j) if j.kind == JumpKind::Loop => j.id,
-                        Some(_) => return err(span, format!("`{l}` is not a loop")),
-                        None => return err(span, format!("unknown label `{l}`")),
+                        Some(_) => {
+                            return Err(Diag::new(
+                                span,
+                                format!("`{l}` is not a loop, so `continue` cannot jump to it."),
+                            )
+                            .with_title("INVALID CONTINUE"));
+                        }
+                        None => {
+                            let suggestions = crate::diag::suggest_similar(
+                                l,
+                                jumps.iter().filter_map(|j| j.label.as_deref()),
+                            );
+                            let mut d = Diag::new(
+                                span,
+                                format!("I cannot find an enclosing loop label named `{l}`."),
+                            )
+                            .with_title("UNKNOWN LABEL");
+                            if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                                d = d.with_detail(detail);
+                            }
+                            return Err(d);
+                        }
                     },
                     None => match jumps.iter().rev().find(|j| j.kind == JumpKind::Loop) {
                         Some(j) => j.id,
-                        None => return err(span, "`continue` outside of a loop"),
+                        None => {
+                            return Err(Diag::new(
+                                span,
+                                "`continue` can only be used inside a loop.",
+                            )
+                            .with_title("INVALID CONTINUE"));
+                        }
                     },
                 };
                 push(out, SK::Continue(j));
@@ -375,13 +509,14 @@ impl Checker {
                     TyKind::Array(_) | TyKind::Fixed(..) | TyKind::Str => (ForKind::Index, UINT),
                     TyKind::Map(k, _) => (ForKind::Keys, *k),
                     _ => {
-                        return err(
+                        let ts = self.types.show(iter.ty);
+                        return Err(Diag::new(
                             iter.span,
-                            format!(
-                                "cannot loop over `{}`; expected an array, string or map",
-                                self.types.show(iter.ty)
-                            ),
-                        );
+                            format!("I cannot iterate over `{ts}` in a `for` loop."),
+                        )
+                        .with_title("TYPE MISMATCH")
+                        .with_label(format!("has type `{ts}`"))
+                        .with_hint("`for` loops iterate over arrays, strings, or maps."));
                     }
                 };
                 let id = self.new_jump();
@@ -411,7 +546,13 @@ impl Checker {
             } => {
                 let (vr, ty) = self.var_ref(name, *name_span)?;
                 let TyKind::Mutex(inner) = *self.types.kind(ty) else {
-                    return err(*name_span, format!("`{name}` is not a mutex"));
+                    let ts = self.types.show(ty);
+                    return Err(Diag::new(
+                        *name_span,
+                        format!("`{name}` has type `{ts}`, which is not a `mutex`."),
+                    )
+                    .with_title("TYPE MISMATCH")
+                    .with_hint(format!("Declare `{name}` with `mutex` if you want to lock it: `mutex {ts} {name} = ...`.")));
                 };
                 let mutex = Expr::new(EK::Var(vr), ty, *name_span);
                 let id = self.new_jump();
@@ -435,7 +576,11 @@ impl Checker {
             }
             S::Fn(f) => {
                 if f.public {
-                    return err(span, "nested functions cannot be `pub`");
+                    return Err(Diag::new(span, "Nested functions cannot be marked `pub`.")
+                        .with_title("INVALID VISIBILITY")
+                        .with_hint(
+                            "Remove `pub`, or move this function to the top level of the module.",
+                        ));
                 }
                 let (fid, fty) = self.check_nested_fn(&f.sig, &f.body, Some(&f.sig.name))?;
                 let var = self.declare_var(&f.sig.name, fty, false, false, f.sig.span)?;
@@ -446,7 +591,12 @@ impl Checker {
             }
             S::Assert(e) => {
                 if !self.fns.iter().any(|f| f.is_test) {
-                    return err(span, "`assert` can only be used inside a `test` block");
+                    return Err(Diag::new(
+                        span,
+                        "`assert` can only be used inside a `test` block.",
+                    )
+                    .with_title("INVALID ASSERT")
+                    .with_hint("Move this assertion into a `test \"name\" { ... }` block."));
                 }
                 let x = self.expect_expr(e, BOOL)?;
                 push(out, SK::Assert(x));
@@ -488,10 +638,12 @@ impl Checker {
         name: Option<&str>,
     ) -> Result<(FuncId, TyId)> {
         if !sig.type_params.is_empty() {
-            return err(
+            return Err(Diag::new(
                 sig.span,
-                "generic functions must be declared at module level",
-            );
+                "Generic functions must be declared at module level.",
+            )
+            .with_title("INVALID GENERIC")
+            .with_hint("Move this generic function to the top level of the module."));
         }
         let m = self.module();
         let tp = self.tparams();
@@ -537,12 +689,29 @@ impl Checker {
     /// The variable `name` at `span`, which must exist.
     fn var_ref(&mut self, name: &str, span: Span) -> Result<(VarRef, TyId)> {
         let Some((v, ty)) = self.resolve_var(name, span)? else {
-            return err_code(
-                span,
-                format!("unknown variable `{name}`"),
-                codes::UNKNOWN_NAME,
-                &[name],
-            );
+            let mut names: Vec<&str> = Vec::new();
+            for ctx in &self.fns {
+                for scope in &ctx.scopes {
+                    for (n, _) in scope {
+                        names.push(n.as_str());
+                    }
+                }
+            }
+            let m = self.module();
+            for (n, e) in &self.mods[m].syms {
+                if matches!(e.sym, Sym::Globals(_)) {
+                    names.push(n.as_str());
+                }
+            }
+            let suggestions = crate::diag::suggest_similar(name, names);
+            let mut d = Diag::new(span, format!("I cannot find a variable named `{name}`."))
+                .with_title("NAMING ERROR")
+                .with_label("not found in this scope")
+                .with_code(codes::UNKNOWN_NAME, &[name]);
+            if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                d = d.with_detail(detail);
+            }
+            return Err(d);
         };
         self.idx_var_ref(v, span);
         Ok((v, ty))
@@ -551,10 +720,12 @@ impl Checker {
     /// Mutexes are only accessed through `lock`.
     pub fn reject_mutex(&self, name: &str, ty: TyId, span: Span) -> Result<()> {
         if let TyKind::Mutex(_) = self.types.kind(ty) {
-            return err(
+            return Err(Diag::new(
                 span,
-                format!("`{name}` is a mutex; access it inside `lock {name} {{ ... }}`"),
-            );
+                format!("`{name}` is a `mutex` and cannot be accessed directly."),
+            )
+            .with_title("MUTEX ACCESS")
+            .with_hint(format!("Lock it first with `lock {name} {{ ... }}`.")));
         }
         Ok(())
     }
@@ -565,28 +736,50 @@ impl Checker {
             E::Ident(name) => {
                 let (v, ty) = self.var_ref(name, e.span)?;
                 self.reject_mutex(name, ty, e.span)?;
-                let (mutable, param) = match v {
+                let (mutable, param, def_span) = match v {
                     VarRef::Local(l) => {
-                        let l = &self.ctx_ref().locals[l];
-                        (l.mutable, l.kind == LocalKind::Param)
+                        let f = self.ctx_ref().func;
+                        let loc = &self.ctx_ref().locals[l];
+                        (
+                            loc.mutable,
+                            loc.kind == LocalKind::Param,
+                            self.ix.local_spans.get(&(f, l)).copied(),
+                        )
                     }
-                    VarRef::Global(g) => (self.globals[g].mutable, false),
+                    VarRef::Global(g) => (
+                        self.globals[g].mutable,
+                        false,
+                        self.ix.global_spans.get(&g).copied(),
+                    ),
                 };
                 if param && !mutable {
-                    let msg = format!(
-                        "cannot assign to function argument `{name}`; declare it with `mut`"
-                    );
-                    return err(e.span, msg);
+                    let mut d = Diag::new(
+                        e.span,
+                        format!("I cannot assign to function parameter `{name}` because it is immutable."),
+                    )
+                    .with_title("IMMUTABLE PARAMETER")
+                    .with_label("cannot reassign immutable parameter")
+                    .with_hint("Mark the parameter with `mut` in the function signature if you want to modify it.");
+                    if let Some(sp) = def_span {
+                        d = d.with_related(sp, format!("`{name}` was declared without `mut` here"));
+                    }
+                    return Err(d);
                 }
                 if !mutable {
-                    return err_code(
+                    let mut d = Diag::new(
                         e.span,
-                        format!(
-                            "cannot assign to immutable variable `{name}`; declare it with `mut`"
-                        ),
-                        codes::IMMUTABLE,
-                        &[],
-                    );
+                        format!("I cannot assign to `{name}` because it is immutable."),
+                    )
+                    .with_title("IMMUTABLE VARIABLE")
+                    .with_label("cannot reassign immutable variable")
+                    .with_hint(format!(
+                        "Declare `{name}` with `mut` if you want to modify it."
+                    ))
+                    .with_code(codes::IMMUTABLE, &[]);
+                    if let Some(sp) = def_span {
+                        d = d.with_related(sp, format!("`{name}` was declared without `mut` here"));
+                    }
+                    return Err(d);
                 }
                 Ok((Place::Var(v), ty))
             }
@@ -599,13 +792,27 @@ impl Checker {
                         self.idx_field_ref(ty, i, e.span);
                         Ok((Place::Field(Box::new(p), i), ft))
                     }
-                    None if name == "len" && def.is_none() => {
-                        err(e.span, "`.len` cannot be assigned")
-                    }
-                    None => err(
+                    None if name == "len" && def.is_none() => Err(Diag::new(
                         e.span,
-                        format!("`{}` has no field `{name}`", self.types.show(ty)),
-                    ),
+                        "`.len` is read-only and cannot be assigned to.",
+                    )
+                    .with_title("INVALID ASSIGNMENT")),
+                    None => {
+                        let ts = self.types.show(ty);
+                        let mut d =
+                            Diag::new(e.span, format!("`{ts}` has no field named `{name}`."))
+                                .with_title("UNKNOWN FIELD");
+                        if let Some(def) = def {
+                            let suggestions = crate::diag::suggest_similar(
+                                name,
+                                def.fields.iter().map(|(n, _)| n.as_str()),
+                            );
+                            if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                                d = d.with_detail(detail);
+                            }
+                        }
+                        Err(d)
+                    }
                 }
             }
             E::Index(base, idx) => {
@@ -615,7 +822,11 @@ impl Checker {
                     (Index::Key(i), t) => (Place::Index(Box::new(p), Box::new(i), false), t),
                 })
             }
-            _ => err(e.span, "invalid assignment target"),
+            _ => Err(Diag::new(e.span, "This expression cannot be assigned to.")
+                .with_title("INVALID ASSIGNMENT")
+                .with_hint(
+                    "You can only assign to mutable variables, struct fields, or indexed elements.",
+                )),
         }
     }
 
@@ -636,7 +847,15 @@ impl Checker {
                 let el = self.types.elem(ty).unwrap();
                 Ok((Index::Key(self.seq_index(idx, ty)?), el))
             }
-            _ => err(span, format!("cannot index into `{}`", self.types.show(ty))),
+            _ => Err(Diag::new(
+                span,
+                format!(
+                    "I cannot index into a value of type `{}`.",
+                    self.types.show(ty)
+                ),
+            )
+            .with_title("INVALID INDEX")
+            .with_hint("Only arrays, strings, maps, and tuples can be indexed.")),
         }
     }
 
@@ -647,13 +866,13 @@ impl Checker {
         self.ctx().dollar.pop();
         let i = r?;
         if i.ty != INT && i.ty != UINT {
-            return err(
+            let found = self.types.show(i.ty);
+            return Err(Diag::new(
                 idx.span,
-                format!(
-                    "indexes must be `int` or `uint`, found `{}`",
-                    self.types.show(i.ty)
-                ),
-            );
+                format!("Indexes must be `int` or `uint`, but found `{found}`."),
+            )
+            .with_title("TYPE MISMATCH")
+            .with_label(format!("has type `{found}`")));
         }
         Ok(i)
     }
@@ -668,10 +887,19 @@ pub(super) enum Index {
 fn tuple_index(idx: &ast::Expr, len: usize) -> Result<usize> {
     match idx.kind {
         ast::ExprKind::Int(v, _) if (v as usize) < len => Ok(v as usize),
-        ast::ExprKind::Int(v, _) => err(
+        ast::ExprKind::Int(v, _) => Err(Diag::new(
             idx.span,
-            format!("tuple index {v} out of range for a tuple of {len} elements"),
+            format!("Tuple index `{v}` is out of range for a tuple with {len} elements."),
+        )
+        .with_title("INDEX OUT OF BOUNDS")
+        .with_hint(format!(
+            "Valid indices for this tuple are 0 through {}.",
+            len - 1
+        ))),
+        _ => Err(
+            Diag::new(idx.span, "Tuple indices must be integer literals.")
+                .with_title("INVALID TUPLE INDEX")
+                .with_hint("Write a literal index like `t[0]` or `t[1]`."),
         ),
-        _ => err(idx.span, "tuple indexes must be integer literals"),
     }
 }

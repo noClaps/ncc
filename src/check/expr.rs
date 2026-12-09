@@ -28,35 +28,91 @@ impl Checker {
             return Ok(Expr::new(EK::Some(Box::new(inner_e)), ty, span));
         }
         if e.ty == VOID {
-            return err(
+            let expected = self.types.show(ty);
+            return Err(Diag::new(
                 e.span,
-                format!(
-                    "expected a value of type `{}`, but this expression has no value",
-                    self.types.show(ty)
-                ),
-            );
+                format!("I expected a value of type `{expected}`, but this expression produces no value."),
+            )
+            .with_title("TYPE MISMATCH")
+            .with_label("has type `void`")
+            .with_detail(crate::diag::type_mismatch_detail("void", &expected)));
         }
         if self.types.kind(ty) == &TyKind::Void {
-            return err(
+            let found = self.types.show(e.ty);
+            return Err(Diag::new(
                 e.span,
-                format!("unexpected value of type `{}`", self.types.show(e.ty)),
+                format!("I did not expect a value here, but this expression has type `{found}`."),
+            )
+            .with_title("TYPE MISMATCH")
+            .with_label(format!("has type `{found}`")));
+        }
+        let expected = self.types.show(ty);
+        let found = self.types.show(e.ty);
+        let mut d = Diag::new(
+            e.span,
+            format!("I expected `{expected}`, but found `{found}`."),
+        )
+        .with_title("TYPE MISMATCH")
+        .with_label(format!("has type `{found}`"))
+        .with_detail(crate::diag::type_mismatch_detail(&found, &expected));
+        if let Some(hint) = self.mismatch_hint(e.ty, ty) {
+            d = d.with_hint(hint);
+        }
+        Err(d)
+    }
+
+    fn mismatch_hint(&self, found: TyId, expected: TyId) -> Option<String> {
+        let fk = self.types.kind(found);
+        let ek = self.types.kind(expected);
+        if matches!(fk, TyKind::Opt(_)) {
+            return Some(
+                "Optionals must be checked for `none` first — unwrap with `else` (e.g. `x else default`) or match with `if`."
+                    .into(),
             );
         }
-        let mut msg = format!(
-            "expected `{}`, found `{}`",
-            self.types.show(ty),
-            self.types.show(e.ty)
-        );
-        if matches!(self.types.kind(e.ty), TyKind::Opt(_)) {
-            msg.push_str("; optionals must be checked for `none` first (use `else`)");
+        if matches!(fk, TyKind::ErrU(_)) {
+            return Some(
+                "Error unions must be handled first — use `try` to propagate the error or `catch` to handle it."
+                    .into(),
+            );
         }
-        if let (TyKind::Fixed(a, _), TyKind::Array(b)) =
-            (self.types.kind(e.ty), self.types.kind(ty))
+        if let (TyKind::Fixed(a, _), TyKind::Array(b)) = (fk, ek)
             && a == b
         {
-            msg.push_str("; convert with `@as`");
+            return Some(format!(
+                "Convert a fixed-size array to a dynamic array with `@as({}, ...)`.",
+                self.types.show(expected)
+            ));
         }
-        err(e.span, msg)
+        if let (TyKind::Array(a), TyKind::Fixed(b, _)) = (fk, ek)
+            && a == b
+        {
+            return Some(
+                "A dynamic array cannot be converted to a fixed-size array because its length is only known at run time."
+                    .into(),
+            );
+        }
+        if (found == CHAR && expected == STR) || (found == STR && expected == CHAR) {
+            return Some(
+                "Single quotes like `'a'` are `char` values, while double quotes like `\"a\"` are `str` values."
+                    .into(),
+            );
+        }
+        if is_numeric(found) && is_numeric(expected) {
+            return Some(format!(
+                "NC does not convert between numeric types implicitly. Use `@as({}, ...)` to convert explicitly.",
+                self.types.show(expected)
+            ));
+        }
+        if self.types.base(found) == self.types.base(expected)
+            && (matches!(fk, TyKind::Named(_)) || matches!(ek, TyKind::Named(_)))
+        {
+            return Some(format!(
+                "Nominal types are distinct from their underlying type. Convert explicitly with `@as({}, ...)`.",
+                self.types.show(expected)
+            ));
+        }
+        None
     }
 
     pub(super) fn can_coerce(&self, from: TyId, to: TyId) -> bool {
@@ -120,9 +176,13 @@ impl Checker {
             match expected.map(|t| self.strip_opt(t)) {
                 Some(t) if is_integer(self.types.base(t)) => t,
                 Some(t) if self.types.base(t) == FLOAT => {
-                    return err(
-                        span,
-                        "integer literals cannot be used as `float`; write a decimal point (e.g. `1.0`)",
+                    return Err(
+                        Diag::new(span, "Integer literals cannot be used as `float`.")
+                            .with_title("TYPE MISMATCH")
+                            .with_label("integer literal used where `float` is expected")
+                            .with_hint(format!(
+                                "Write a decimal point to make it a `float`, e.g. `{v}.0`."
+                            )),
                     );
                 }
                 _ => INT,
@@ -132,25 +192,46 @@ impl Checker {
         let lit = match base {
             BYTE => {
                 if !(0..=255).contains(&v) {
-                    return err(
+                    return Err(Diag::new(
                         span,
-                        format!("literal `{v}` is out of range for `byte` (0 to 255)"),
-                    );
+                        format!("The literal `{v}` is out of range for `byte` (0 to 255)."),
+                    )
+                    .with_title("NUMBER OUT OF RANGE")
+                    .with_label("outside 0..=255"));
                 }
                 Lit::Byte(v as u8)
             }
             INT => {
                 if v < i64::MIN as i128 || v > i64::MAX as i128 {
-                    return err(span, format!("literal `{v}` is out of range for `int`"));
+                    return Err(Diag::new(
+                        span,
+                        format!("The literal `{v}` is out of range for `int`."),
+                    )
+                    .with_title("NUMBER OUT OF RANGE")
+                    .with_hint("`int` holds signed 64-bit values (-9223372036854775808 to 9223372036854775807)."));
                 }
                 Lit::Int(v as i64)
             }
             _ => {
                 if v < 0 {
-                    return err(span, format!("negative value `{v}` cannot be a `uint`"));
+                    return Err(Diag::new(
+                        span,
+                        format!("The negative value `{v}` cannot be a `uint`."),
+                    )
+                    .with_title("NUMBER OUT OF RANGE")
+                    .with_hint(
+                        "`uint` only holds non-negative integers; use `int` for negative values.",
+                    ));
                 }
                 if v > u64::MAX as i128 {
-                    return err(span, format!("literal `{v}` is out of range for `uint`"));
+                    return Err(Diag::new(
+                        span,
+                        format!("The literal `{v}` is out of range for `uint`."),
+                    )
+                    .with_title("NUMBER OUT OF RANGE")
+                    .with_hint(
+                        "`uint` holds unsigned 64-bit values (0 to 18446744073709551615).",
+                    ));
                 }
                 Lit::UInt(v as u64)
             }
@@ -197,7 +278,9 @@ impl Checker {
             E::Int(v, u) => self.int_lit(*v as i128, *u, expected, span),
             E::Unary(UnOp::Neg, inner) if let E::Int(v, u) = inner.kind => {
                 if u {
-                    return err(span, "negative value cannot be a `uint`");
+                    return Err(Diag::new(span, "A negative value cannot be a `uint`.")
+                        .with_title("NUMBER OUT OF RANGE")
+                        .with_hint("Remove the `u` suffix to make this a signed `int`."));
                 }
                 self.int_lit(-(v as i128), false, expected, span)
             }
@@ -233,23 +316,37 @@ impl Checker {
             }
             E::None => match expected {
                 Some(t) if matches!(self.types.kind(t), TyKind::Opt(_)) => mk(EK::None, t),
-                Some(t) => err(
+                Some(t) => {
+                    let ts = self.types.show(t);
+                    Err(Diag::new(
+                        span,
+                        format!("I cannot use `none` as `{ts}`, because `{ts}` is not an optional type."),
+                    )
+                    .with_title("TYPE MISMATCH")
+                    .with_hint(format!("Change the type to `{ts}?` if it should allow `none`.")))
+                }
+                None => Err(Diag::new(
                     span,
-                    format!(
-                        "cannot use `none` as `{}`, which is not optional",
-                        self.types.show(t)
-                    ),
-                ),
-                None => err(span, "cannot infer the optional type of `none` here"),
+                    "I cannot tell what optional type `none` should have here.",
+                )
+                .with_title("TYPE INFERENCE")
+                .with_hint("Assign `none` to a variable with an explicit optional type, like `int? x = none`.")),
             },
             E::Ident(name) => self.check_ident(name, span),
-            E::Wildcard => err(
+            E::Wildcard => Err(Diag::new(
                 span,
-                "`_` can only be used in patterns or as a discard target",
-            ),
+                "`_` cannot be used as a value.",
+            )
+            .with_title("SYNTAX PROBLEM")
+            .with_hint("`_` can only be used in patterns or as a discard target (`_ = expr`).")),
             E::Dollar => {
                 if self.ctx_ref().dollar.is_empty() {
-                    return err(span, "`$` can only be used inside an array or string index");
+                    return Err(Diag::new(
+                        span,
+                        "`$` can only be used inside an array or string index.",
+                    )
+                    .with_title("INVALID `$`")
+                    .with_hint("Inside `x[...]`, `$` stands for the last index (`x.len - 1`)."));
                 }
                 mk(EK::Dollar, UINT)
             }
@@ -278,7 +375,8 @@ impl Checker {
                 if let Some(f) = self.generic_fn_ref(e)? {
                     return mk(EK::FnRef(f), self.fn_ty(f));
                 }
-                err(span, "a type cannot be used as a value")
+                Err(Diag::new(span, "A type cannot be used as a value.")
+                    .with_title("NAMING ERROR"))
             }
             E::Builtin(name, ty, args) => self.check_builtin(name, ty.as_ref(), args, span),
             E::Field(base, name) => self.check_field(base, name, span),
@@ -305,10 +403,11 @@ impl Checker {
                         None => self.check_expr(it, None)?,
                     };
                     if !self.storable(x.ty) {
-                        return err(
+                        return Err(Diag::new(
                             it.span,
-                            format!("`{}` cannot be stored in a tuple", self.types.show(x.ty)),
-                        );
+                            format!("Values of type `{}` cannot be stored in a tuple.", self.types.show(x.ty)),
+                        )
+                        .with_title("INVALID ELEMENT TYPE"));
                     }
                     xs.push(x);
                 }
@@ -324,7 +423,12 @@ impl Checker {
                             mk(EK::Array(vec![]), exp.unwrap())
                         }
                         Some(TyKind::Map(..)) => mk(EK::Map(vec![]), exp.unwrap()),
-                        _ => err(span, "cannot infer the type of an empty array literal here"),
+                        _ => Err(Diag::new(
+                            span,
+                            "I cannot infer the element type of this empty `[]` literal.",
+                        )
+                        .with_title("TYPE INFERENCE")
+                        .with_hint("Assign it to a variable with an explicit type, e.g. `int[] xs = []`.")),
                     };
                 }
                 let (elem, fixed) = match exp_kind {
@@ -339,22 +443,25 @@ impl Checker {
                 }
                 let et = et.unwrap();
                 if !self.storable(et) {
-                    return err(
+                    return Err(Diag::new(
                         span,
-                        format!("arrays cannot hold `{}`", self.types.show(et)),
-                    );
+                        format!("Arrays cannot hold values of type `{}`.", self.types.show(et)),
+                    )
+                    .with_title("INVALID ELEMENT TYPE"));
                 }
                 let ty = match fixed {
                     Some(n) => {
                         if n as usize != xs.len() {
-                            return err(
+                            let ts = self.types.show(exp.unwrap());
+                            return Err(Diag::new(
                                 span,
                                 format!(
-                                    "expected exactly {n} elements for `{}`, found {}",
-                                    self.types.show(exp.unwrap()),
+                                    "I expected exactly {n} elements for `{ts}`, but found {}.",
                                     xs.len()
                                 ),
-                            );
+                            )
+                            .with_title("ARRAY LENGTH MISMATCH")
+                            .with_label(format!("has {} elements, expected {n}", xs.len())));
                         }
                         exp.unwrap()
                     }
@@ -379,20 +486,22 @@ impl Checker {
             }
             E::Struct(path, fields) => {
                 let Some(ty) = self.type_path(path)? else {
-                    return err(path.span, "expected a struct type");
+                    return Err(Diag::new(path.span, "I expected a struct type before `{...}`.")
+                        .with_title("TYPE MISMATCH"));
                 };
                 let Some(def) = self.types.struct_def(ty).cloned() else {
-                    return err(
+                    return Err(Diag::new(
                         path.span,
-                        format!("`{}` is not a struct", self.types.show(ty)),
-                    );
+                        format!("`{}` is not a struct, so it cannot be constructed with `{{...}}`.", self.types.show(ty)),
+                    )
+                    .with_title("TYPE MISMATCH"));
                 };
                 let out = self.struct_fields(
                     ty,
                     fields,
                     "is set more than once",
                     (codes::MISSING_FIELD, |name| {
-                        format!("missing field `{name}` in `{}`", def.name)
+                        format!("This `{}` literal is missing the field `{name}`.", def.name)
                     }),
                     span,
                     |c, v, t| c.expect_expr(v, t),
@@ -405,10 +514,12 @@ impl Checker {
             }
             E::If(ife) => {
                 if value_needed && expected.is_none() {
-                    return err(
+                    return Err(Diag::new(
                         span,
-                        "cannot infer the type of this `if`; assign it to a variable with a declared type",
-                    );
+                        "I cannot infer the result type of this `if` expression.",
+                    )
+                    .with_title("TYPE INFERENCE")
+                    .with_hint("Assign this `if` expression to a variable with an explicit type, e.g. `int x = if ... { ... }`."));
                 }
                 self.check_if(ife, expected.filter(|_| value_needed), span)
             }
@@ -416,13 +527,15 @@ impl Checker {
                 let oexp = expected.map(|t| self.types.opt(t));
                 let o = self.check_expr(opt, oexp)?;
                 let TyKind::Opt(inner) = *self.types.kind(o.ty) else {
-                    return err(
+                    return Err(Diag::new(
                         opt.span,
                         format!(
-                            "`else` can only be used on optional values, found `{}`",
+                            "`else` can only be used on optional values, but this has type `{}`.",
                             self.types.show(o.ty)
                         ),
-                    );
+                    )
+                    .with_title("TYPE MISMATCH")
+                    .with_label(format!("has type `{}`, which is not optional", self.types.show(o.ty))));
                 };
                 let fallback = match fb {
                     ast::ElseFallback::Expr(x) => {
@@ -462,7 +575,14 @@ impl Checker {
                 mk(EK::Try(Box::new(v)), inner)
             }
             E::Async(call) => {
-                let not_call = || err(call.span, "`async` must be followed by a function call");
+                let not_call = || {
+                    Err(Diag::new(
+                        call.span,
+                        "`async` must be followed by a function call.",
+                    )
+                    .with_title("INVALID ASYNC")
+                    .with_hint("Write `async some_fn(args...)` to run a function asynchronously."))
+                };
                 let E::Call(callee, args) = &call.kind else {
                     return not_call();
                 };
@@ -470,7 +590,11 @@ impl Checker {
                     return not_call();
                 };
                 if ret == NEVER {
-                    return err(span, "cannot run a `never` function asynchronously");
+                    return Err(Diag::new(
+                        span,
+                        "A function returning `never` cannot be run with `async`.",
+                    )
+                    .with_title("INVALID ASYNC"));
                 }
                 let ty = self.types.intern(TyKind::Fut(ret));
                 mk(EK::Async(c, args), ty)
@@ -479,13 +603,15 @@ impl Checker {
             E::Await(x) => {
                 let v = self.check_expr(x, None)?;
                 let TyKind::Fut(inner) = *self.types.kind(v.ty) else {
-                    return err(
+                    return Err(Diag::new(
                         x.span,
                         format!(
-                            "`await` expects a future, found `{}`",
+                            "`await` expects a future (`fut T`), but this expression has type `{}`.",
                             self.types.show(v.ty)
                         ),
-                    );
+                    )
+                    .with_title("TYPE MISMATCH")
+                    .with_label(format!("has type `{}`, not a future", self.types.show(v.ty))));
                 };
                 mk(EK::Await(Box::new(v)), inner)
             }
@@ -514,12 +640,14 @@ impl Checker {
     ) -> Result<Block> {
         let blk = self.check_jump_block(b, id, JumpKind::Value(ty), None);
         if value_needed && flow::block_completes(&blk) {
-            return err(
+            return Err(Diag::new(
                 b.span,
-                format!(
-                    "the `{kw}` block must provide a value with `break <value>` or leave the scope (`return`, `throw`, ...)"
-                ),
-            );
+                format!("This `{kw}` block can finish without producing a value."),
+            )
+            .with_title("MISSING VALUE")
+            .with_hint(
+                "Provide a value with `break <value>`, or leave the enclosing function with `return` or `throw`.",
+            ));
         }
         Ok(blk)
     }
@@ -553,29 +681,70 @@ impl Checker {
         let m = self.module();
         match self.mods[m].syms.get(name).map(|e| e.sym.clone()) {
             Some(Sym::Fn { func: Some(f), .. }) => Ok(self.fn_ref(f, name, span)),
-            Some(Sym::Fn { func: None, .. }) => err(
+            Some(Sym::Fn { func: None, .. }) => Err(Diag::new(
                 span,
-                format!(
-                    "generic function `{name}` requires explicit type arguments: `{name}<...>`"
-                ),
-            ),
-            Some(Sym::Struct { .. } | Sym::Enum { .. } | Sym::Type(_)) => {
-                err(span, format!("`{name}` is a type, not a value"))
-            }
+                format!("The generic function `{name}` requires explicit type arguments."),
+            )
+            .with_title("MISSING TYPE ARGUMENTS")
+            .with_hint(format!("Specify the type arguments explicitly: `{name}<...>(...)`."))),
+            Some(Sym::Struct { .. } | Sym::Enum { .. } | Sym::Type(_)) => Err(Diag::new(
+                span,
+                format!("`{name}` is a type, not a value."),
+            )
+            .with_title("NAMING ERROR")
+            .with_hint(format!(
+                "To construct a struct, write `{name}{{...}}`; for an enum variant, write `{name}.Variant`."
+            ))),
             Some(Sym::Globals(_)) => unreachable!(),
             None => {
                 if self.is_alias(m, name) {
-                    err(span, format!("`{name}` is a module, not a value"))
+                    Err(Diag::new(span, format!("`{name}` is a module, not a value."))
+                        .with_title("NAMING ERROR")
+                        .with_hint(format!("Access a member of the module with `{name}.member`.")))
                 } else {
-                    err_code(
+                    let suggestions = self.suggest_value_names(m, name);
+                    let mut d = Diag::new(
                         span,
-                        format!("unknown name `{name}`"),
-                        codes::UNKNOWN_NAME,
-                        &[name],
+                        format!("I cannot find a variable or function named `{name}`."),
                     )
+                    .with_title("NAMING ERROR")
+                    .with_label("not found in this scope")
+                    .with_code(codes::UNKNOWN_NAME, &[name]);
+                    if let Some(detail) = crate::diag::format_suggestions(&suggestions) {
+                        d = d.with_detail(detail);
+                    }
+                    Err(d)
                 }
             }
         }
+    }
+
+    fn suggest_value_names(&self, m: usize, name: &str) -> Vec<String> {
+        let mut names: Vec<&str> = Vec::new();
+        for ctx in &self.fns {
+            for scope in &ctx.scopes {
+                for (n, _) in scope {
+                    names.push(n.as_str());
+                }
+            }
+            for (n, &t) in &ctx.tparams {
+                if matches!(self.types.kind(t), TyKind::Const(..)) {
+                    names.push(n.as_str());
+                }
+            }
+        }
+        for (n, e) in &self.mods[m].syms {
+            if matches!(e.sym, Sym::Fn { .. } | Sym::Globals(_)) {
+                names.push(n.as_str());
+            }
+        }
+        for alias in self.mods[m].imports.keys() {
+            names.push(alias.as_str());
+        }
+        for alias in self.mods[m].externs.keys() {
+            names.push(alias.as_str());
+        }
+        crate::diag::suggest_similar(name, names)
     }
 
     /// `x[a:b]`. Slicing a fixed-size array with constant bounds (literals, generic constants,
@@ -593,13 +762,14 @@ impl Checker {
             TyKind::Array(_) | TyKind::Str => (b.ty, None),
             TyKind::Fixed(el, n) => (self.types.array(el), Some((el, n))),
             _ => {
-                return err(
+                return Err(Diag::new(
                     span,
                     format!(
-                        "cannot slice `{}`; only arrays and strings can be sliced",
+                        "I cannot slice a value of type `{}`; only arrays and strings can be sliced.",
                         self.types.show(b.ty)
                     ),
-                );
+                )
+                .with_title("INVALID SLICE"));
             }
         };
         let mut lo = self.seq_index(lo, b.ty)?;
@@ -612,16 +782,24 @@ impl Checker {
             if let (Some(l), Some(h)) = (l, h) {
                 // inclusive bounds, so a slice holds at least one value
                 if l > h {
-                    return err(span, format!("slice `[{l}:{h}]` starts after it ends"));
+                    return Err(Diag::new(
+                        span,
+                        format!("Slice `[{l}:{h}]` starts after it ends."),
+                    )
+                    .with_title("INVALID SLICE")
+                    .with_hint("Slice bounds are inclusive and must satisfy `start <= end`."));
                 }
                 if l < 0 || h >= n as i128 {
-                    return err(
+                    let ts = self.types.show(b.ty);
+                    return Err(Diag::new(
                         span,
-                        format!(
-                            "slice `[{l}:{h}]` is out of bounds for `{}`",
-                            self.types.show(b.ty)
-                        ),
-                    );
+                        format!("Slice `[{l}:{h}]` is out of bounds for `{ts}`."),
+                    )
+                    .with_title("SLICE OUT OF BOUNDS")
+                    .with_hint(format!(
+                        "Valid indices for `{ts}` are 0 through {}.",
+                        n.saturating_sub(1)
+                    )));
                 }
                 ty = self.types.intern(TyKind::Fixed(el, (h - l + 1) as u64));
                 // the bounds are known: use their values
@@ -641,10 +819,14 @@ impl Checker {
         let v = self.check_expr(x, None)?;
         let TyKind::ErrU(inner) = *self.types.kind(v.ty) else {
             let ty = self.types.show(v.ty);
-            return err(
+            return Err(Diag::new(
                 x.span,
-                format!("`{kw}` can only be used on error unions, found `{ty}`"),
-            );
+                format!(
+                    "`{kw}` can only be used on error unions (`T!`), but this has type `{ty}`."
+                ),
+            )
+            .with_title("TYPE MISMATCH")
+            .with_label(format!("has type `{ty}`, not an error union")));
         };
         Ok((v, inner))
     }
