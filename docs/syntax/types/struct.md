@@ -26,4 +26,4 @@ test "mutable struct" {
 }
 ```
 
-Structs can be exported from their module using the `pub` keyword, and all of their fields will be public as well.
+All struct fields are always public and can be used outside their modules. You can prefix your fields with `_` if you'd like to mark them as internal, and they will not be suggested in LSP completions and will emit a compiler warning if used, but will not stop compilation.

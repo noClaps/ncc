@@ -41,7 +41,7 @@ title: Keywords
 
 ## Loops
 
-- `for`, `in`: These are used in [`for` loops](../../loops#for-loops). The `for` signifies that it's a `for` loop, the value before `in` creates a variable that gets the index for each iteration of the loop, and the value after `in` is the array over which the loop is iterating.
+- `for`, `in`: These are used in [`for` loops](../../loops#for-loops). The `for` signifies that it's a `for` loop, the values before `in` create a variables that get the `(index, value)` pair for each iteration of the loop, and the value after `in` is the array over which the loop is iterating.
 - `while`: This is used in [`while` loops](../../loops#while-loops). The `while` signifies that it's a `while` loop, and the condition after `while` is checked each time the loop is run. If the condition is true, the loop continues, if not, it breaks and the program continues execution after the loop.
 - `break`, `continue`: These are used to break and continue loops, and can optionally be used with labels. See [Labels, `break`, and `continue`](../../loops#labels-break-and-continue).
 
@@ -49,7 +49,6 @@ title: Keywords
 
 - `import`, `as`: This keyword allows you to import symbols from [modules](../../modules) such as other files or libraries, and assign them to a given module name.
 - `extern`: This keyword declares [external functions](../../extern) implemented outside NC.
-- `pub`: This keyword allows you to export symbols from a [module](../../modules) to be used in other places.
 
 ## Operators
 

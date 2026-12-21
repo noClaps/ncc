@@ -22,8 +22,8 @@ float pi = 3.141592653589793
 /// @returns An array of square roots
 fn sqrt_all(int[] nums) float[] {
   mut float[] root_vals = []
-  for i in nums {
-    root_vals = root_vals <> [math.sqrt(nums[i])]
+  for _, num in nums {
+    root_vals = root_vals <> [math.sqrt(num)]
   }
 
   return root_vals

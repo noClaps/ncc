@@ -4,7 +4,7 @@ title: Functions
 
 Builtin functions are prefixed with `@`.
 
-## `@print()` and `@println()`
+## `@print` and `@println`
 
 These functions output to `stdout`. The difference between `@print()` and `@println()` is that `@println()` appends a newline at the end of the output.
 
@@ -13,13 +13,27 @@ fn @print(...)
 fn @println(...)
 ```
 
-## `@eprint()` and `@eprintln()`
+When several arguments are provided to these functions, they are joined without any spaces between them.
+
+```nc
+@println("a", "b", "c") // abc
+@println("a", " ", "b" , " ", "c") // a b c
+```
+
+## `@eprint` and `@eprintln`
 
 These functions output to `stderr`. The difference between `@eprint()` and `@eprintln()` is that `@eprintln()` appends a newline at the end of the output.
 
 ```nc
 fn @eprint(...)
 fn @eprintln(...)
+```
+
+Similar to the [`@print`](#print-and-println) functions, when several arguments are provided to these functions, they are joined without any spaces between them.
+
+```nc
+@eprintln("a", "b", "c") // abc
+@eprintln("a", " ", "b" , " ", "c") // a b c
 ```
 
 ## `@as`
@@ -90,7 +104,7 @@ enum Node {
 }
 @println(Node.Comment("hello")) // output: Node.Comment("hello")
 
-[str]int map = ["first": 1, "second": 2, "third": 3]
+[str:int] map = ["first": 1, "second": 2, "third": 3]
 @println(map) // output: [second: 2, first: 1, third: 3]
 // maps are unordered so their string output is also non-deterministic
 
@@ -115,3 +129,31 @@ struct Data {
 (str, int) data = ("Nathan", 24)
 @println(data) // output: (Nathan, 24)
 ```
+
+## `@args`
+
+This function returns the program arguments as a `str[]`, with the first value being the program path.
+
+```nc
+fn @args() str[]
+```
+
+## `@target`
+
+This function returns the OS and CPU architecture that the program was compiled for.
+
+```nc
+fn @target() (str, str)
+```
+
+The first value in the tuple is the OS name and the second value is the architecture name.
+
+## `@embed`
+
+This function is used to embed a file into the program at compile time. It is returned as a `byte[]`, which you can parse into whatever format you'd like.
+
+```nc
+fn @embed(str path) byte[]
+```
+
+If the path starts with `./` or `../`, it is resolved from the current file. If it starts with `.../`, it is resolved from the project root.

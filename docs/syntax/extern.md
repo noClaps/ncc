@@ -5,7 +5,7 @@ title: External functions
 The `extern` keyword declares functions implemented by a file outside NC. An external block names the implementation file, gives its declarations a local alias, and maps each NC function signature to a symbol supplied by that file.
 
 ```nc
-extern "runtime/io/linux.etch" as raw_io {
+extern "./runtime/io/linux.c" as raw_io {
   fn write(int fd, byte[] data) int! = "__nc_v1_write"
 }
 ```
@@ -29,7 +29,7 @@ Each function declaration uses an ordinary NC signature, followed by the externa
 External blocks may contain more than one function declaration:
 
 ```nc
-extern "runtime/io/linux.etch" as raw_io {
+extern "./runtime/io/linux.c" as raw_io {
   fn read(int fd, byte[] data) int! = "__nc_v1_read"
   fn write(int fd, byte[] data) int! = "__nc_v1_write"
 }
@@ -37,14 +37,14 @@ extern "runtime/io/linux.etch" as raw_io {
 
 ## Visibility
 
-External blocks and the functions declared inside them cannot be marked `pub`. Their aliases are available only within the module that declares them. A module exports an external function by placing an NC function around the call:
+External blocks and the functions declared inside them cannot be used outside the current module. Their aliases are available only within the module that declares them. A module exports an external function by placing an NC function around the call:
 
 ```nc
-extern "runtime/io/linux.etch" as raw_io {
+extern "./runtime/io/linux.c" as raw_io {
   fn write(int fd, byte[] data) int! = "__nc_v1_write"
 }
 
-pub fn write(int fd, byte[] data) int! {
+fn write(int fd, byte[] data) int! {
   return raw_io.write(fd, data)
 }
 ```

@@ -66,5 +66,5 @@ int[]? arr = none
 int?[] arr = [none]
 
 int[]? arr = [none] // compile error: `int[]` cannot hold optional values
-int?[] = none // compile error: attempted to assign `none` to a non-optional
+int?[] arr = none // compile error: attempted to assign `none` to a non-optional
 ```

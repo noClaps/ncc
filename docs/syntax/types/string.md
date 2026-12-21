@@ -13,8 +13,8 @@ Of course, this is all internal, and they will be represented to you as `"string
 ```nc
 str my_string = "cookie 🍪"
 
-for i in my_string {
-  @print(my_string[i])
+for _, c in my_string {
+  @print(c)
 }
 // c
 // o
@@ -44,7 +44,7 @@ If you'd like to escape the `{}` characters, you can simply add a backslash `\{}
 
 ## Multiline strings
 
-You can declare a multiline string using `"""`. This will also dedent the string to the position of the closing `"""`, and also escape any `"` inside. For example:
+You can declare a multiline string using `"""`. This will also dedent the string to the position of the closing `"""`, and also escape any `"` inside. The newline after the opening `"""` and before the closing `"""` are stripped. For example:
 
 ```nc
 str my_string = """
@@ -53,7 +53,7 @@ str my_string = """
   Unindented line
   """
 
-@print(my_string)
+@println(my_string)
 ```
 
 will output
@@ -67,7 +67,7 @@ Unindented line
 You can also use values inside multiline strings using the same syntax as described in [Format strings](#format-strings). For example:
 
 ```nc
-@print("""
+@println("""
 3 + 5 = {3 + 5}
 8 + 10 = {8 + 10}
 """)

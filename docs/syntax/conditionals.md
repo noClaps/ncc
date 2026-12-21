@@ -252,7 +252,7 @@ if p {
   Person{.name = "Nathan", .age = 23} -> { @print("Welcome!") }
   // `.age = 23` branch already matched above, value of `p.age` assigned to
   // `age` variable
-  Person(.name = "Nathan", .age = age) -> { @print("Incorrect age: {age}") }
+  Person{.name = "Nathan", .age = age} -> { @print("Incorrect age: {age}") }
   // `.name = "Nathan"` branches already matched above, value of `p.name`
   // assigned to `name` variable, value of `p.age` discarded.
   Person{.name = name, .age = _} -> { @print("Incorrect name: {name}") }

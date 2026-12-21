@@ -77,14 +77,6 @@ loosest, `a + b else c` is `(a + b) else c`, and they can be chained:
 - Floats follow IEEE 754: leaving the finite range gives inf or NaN, which are ordinary values
   and don't panic.
 
-**Clarification: comparison.** `==` and `!=` compare structurally on every type except
-functions and futures: arrays, maps, structs, tuples, enums including their payloads, and
-optionals (`none == none`). Ordering (`<`, `>`, `<=`, `>=`) is only defined for `byte`, `int`,
-`uint`, `float` and `char`.
-
-**Clarification: map concatenation.** In `a <> b`, when a key is in both maps, the value from
-the right side (`b`) wins.
-
 ## Literals
 
 **Clarification: typing of numeric literals.** Integer literals take the expected integer type
@@ -108,10 +100,6 @@ length and indexing count scalar values.
 `.len` and indexing walk the bytes (O(n), with the character count cached).
 
 **Clarification: mutable strings.** Characters of a `mut str` can be assigned: `s[i] = c`.
-
-**Clarification: multiline strings.** In a `"""` string, both the newline after the opening
-`"""` and the newline before the closing `"""` are dropped, so `"""\n  Hello\n  """` is
-`"Hello"`.
 
 ## Arrays, maps and indexing
 
@@ -370,68 +358,6 @@ mutex, the compiler warns "possible data race" at the `async` call. Compilation 
 **Clarification: scheduling.** Futures run on a worker pool. Awaiting a future that hasn't
 started yet runs it on the awaiting thread.
 
-## Builtins
-
-**Addition: `@args()`** returns the command line arguments the program was started with. Like
-C's `argv`, the first element is the program's path. With `ncc run <file> -- <args>...` (or
-`ncc test`), the arguments after `--` follow it.
-
-```nc
-fn @args() str[]
-```
-
-```nc
-str[] args = @args()
-@println("called as {args[0]} with {args.len - 1} arguments")
-```
-
-**Addition: `@env()`** returns a snapshot of the environment variables at the time of the call.
-
-```nc
-fn @env() [str]str
-```
-
-```nc
-[str]str env = @env()
-if {
-  "HOME" in env -> { @println("home is {env["HOME"]}") }
-  _ -> {}
-}
-```
-
-**Addition: `@target()`** returns the operating system and CPU architecture the program was
-compiled for, using Rust-style names. These are fixed at compile time (from the C compiler's
-target macros), so a release build only keeps the code for its own target.
-
-```nc
-fn @target() (str, str)
-```
-
-The OS is one of `"macos"`, `"linux"`, `"windows"`, `"freebsd"`, `"openbsd"`, `"netbsd"`,
-`"android"` or `"wasi"`. The CPU is one of `"aarch64"`, `"x86_64"`, `"x86"`, `"arm"`,
-`"riscv64"`, `"riscv32"`, `"powerpc64"`, `"wasm32"` or `"wasm64"`. Anything else is
-`"unknown"`.
-
-```nc
-str os, str cpu = @target()
-if os {
-  "windows" -> { @println("hello from Windows on {cpu}") }
-  _ -> { @println("hello from {os} on {cpu}") }
-}
-```
-
-**Addition: `@embed()`** embeds a file's contents into the program at compile time. The path
-must be a string literal, and is resolved like an import: `./` and `../` are relative to the
-current file, and `.../` is relative to the project root.
-
-```nc
-fn @embed(path) byte[]
-```
-
-```nc
-byte[] logo = @embed("./assets/logo.png")
-```
-
 ## Printing and conversions
 
 **Clarification: nested strings and characters are never quoted** when printed inside
@@ -444,9 +370,6 @@ large or small values use exponent form (for example `1e+300`).
 **Clarification: printing other types.** An optional prints `none` or its inner value. An
 error union prints its value or `error: msg`. Printing functions, futures, mutexes or `void` is
 a compile error.
-
-**Clarification: `@print` with several arguments** writes them back-to-back, converted to
-`str`, with no separator.
 
 **Clarification: `@as` at the edges.** Conversions are checked, and little-endian:
 
@@ -556,22 +479,22 @@ two must come from the same version of `ncc`.
 
 NC types map to C types as follows:
 
-| NC type       | C type                                                                              |
-| ------------- | ----------------------------------------------------------------------------------- |
-| `void`        | `nc_void`                                                                           |
-| `bool`        | `bool`                                                                              |
-| `byte`        | `uint8_t`                                                                           |
-| `int`         | `int64_t`                                                                           |
-| `uint`        | `uint64_t`                                                                          |
-| `float`       | `double`                                                                            |
-| `char`        | `uint32_t` (a Unicode scalar value)                                                 |
+| NC type       | C type                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `void`        | `nc_void`                                                                                                  |
+| `bool`        | `bool`                                                                                                     |
+| `byte`        | `uint8_t`                                                                                                  |
+| `int`         | `int64_t`                                                                                                  |
+| `uint`        | `uint64_t`                                                                                                 |
+| `float`       | `double`                                                                                                   |
+| `char`        | `uint32_t` (a Unicode scalar value)                                                                        |
 | `str`         | `nc_str *`: UTF-8 bytes at `data` (NUL-terminated), `blen` bytes, `clen` characters, `cap` bytes of buffer |
-| `T[]`, `T[N]` | `nc_arr *`: `len` values of `T` at `data`                                           |
-| `[K]V`        | `nc_map *`                                                                          |
-| `T?`          | `nc_opt_T`: `has` and `val`                                                         |
-| `T!`          | `nc_err_T`: `err` (`NULL` on success) and `val`                                     |
-| `(fn(...) R)` | `nc_fn`                                                                             |
-| a struct `S`  | `nc_S`, with each field `x` named `f_x`                                             |
+| `T[]`, `T[N]` | `nc_arr *`: `len` values of `T` at `data`                                                                  |
+| `[K]V`        | `nc_map *`                                                                                                 |
+| `T?`          | `nc_opt_T`: `has` and `val`                                                                                |
+| `T!`          | `nc_err_T`: `err` (`NULL` on success) and `val`                                                            |
+| `(fn(...) R)` | `nc_fn`                                                                                                    |
+| a struct `S`  | `nc_S`, with each field `x` named `f_x`                                                                    |
 
 `nc.h` defines the optionals and error unions of the built-in types, such as `nc_opt_str` and
 `nc_err_int`. For other types, such as structs, tuples or `int[]?`, include `nc_gen.h`
@@ -586,18 +509,3 @@ directory are found when building.
 Arguments are borrowed. Strings, arrays and maps are reference counted, and a value returned to
 NC must be owned by the caller (reference count +1), so return a new value (for example from
 `nc_str_from_cstr`) rather than a borrowed argument.
-
-## Corrections to spec examples
-
-These spec examples are typos, and the intended forms are:
-
-- `Person(.name = ..)`: struct patterns use `{}`.
-- `fn get_len_of_first<T>`: missing `type` (`<type T>`).
-- `uint len == ...`: should be `=`.
-- `int?[] = none`: missing the variable name.
-- `Result<int, str> res = Result.Ok(1)`: type arguments are never inferred, see
-  [Generics](#generics).
-- The `render` example in `types/enum.md`: branches need `break <value>`, see
-  [Conditionals and patterns](#conditionals-and-patterns).
-- The `async.md` example that reads a mutex outside `lock`, see
-  [Async and mutexes](#async-and-mutexes).

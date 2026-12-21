@@ -81,8 +81,8 @@ test "async with mutex" {
   fn add_1() bool {
     lock numbers {
       // `numbers` is `mut int[]` now
-      for i in numbers {
-        numbers[i] = numbers[i] + 1
+      for i, num in numbers {
+        numbers[i] = num + 1
       }
 
       return true
@@ -92,8 +92,8 @@ test "async with mutex" {
   fn add_2() bool {
     lock numbers {
       // `numbers` is `mut int[]` now
-      for i in numbers {
-        numbers[i] = numbers[i] + 2
+      for i, num in numbers {
+        numbers[i] = num + 2
       }
     }
 
@@ -108,7 +108,9 @@ test "async with mutex" {
     _ -> { throw "Something went wrong" }
   }
 
-  assert numbers == [4, 5, 6, 7, 8]
+  lock numbers {
+    assert numbers == [4, 5, 6, 7, 8]
+  }
 }
 ```
 
@@ -136,14 +138,14 @@ To exit out of a `lock` scope early, you can:
     uint forbidden_value = 4
     lock numbers {
       // `numbers` is `mut int[]` now
-      for i in numbers {
-        if numbers[i] {
+      for i, num in numbers {
+        if num {
           forbidden_value -> {
             // this will exit out of the lock scope, unlock `numbers` and return
             // an error from the `add_1` function
             throw "forbidden value in array"
           }
-          _ -> { numbers[i] = numbers[i] + 1 }
+          _ -> { numbers[i] = num + 1 }
         }
       }
       // this will exit out of the lock scope, unlock `numbers` and return from
@@ -168,13 +170,13 @@ To exit out of a `lock` scope early, you can:
         }
         _ -> {}
       }
-      for i in numbers {
-        if numbers[i] {
+      for i, num in numbers {
+        if num {
           forbidden_value -> {
             // this will exit out of the lock scope and unlock `numbers`
             break :lbl
           }
-          _ -> { numbers[i] = numbers[i] + 1 }
+          _ -> { numbers[i] = num + 1 }
         }
       }
     }

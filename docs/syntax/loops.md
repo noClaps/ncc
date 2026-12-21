@@ -4,24 +4,39 @@ title: Loops
 
 ## For loops
 
-For loops always loop over indices: [`uint`](../types/numeric#uint) for [arrays](../types/array) and [strings](../types/string), and the key defined for [maps](../types/map).
+For loops always loop over `(index, value)` pairs:
+
+- The index type is [`uint`](../types/numeric#uint) and the value type is `T` for an [array](../types/array) `T[]`.
+- The index type is [`uint`](../types/numeric#uint) and the value type is [`char`](../types/character) for [strings](../types/string)
+- The index type is the key `K` and the value type is `V` for a [map](../types/map) `[K:V]`.
 
 ```nc
 int[] vals = [1, 2, 3, 4, ..., 20]
-for i in vals {
-  @print(vals[i]) // Prints 1, 2, 3, ..., 20
+for _, v in vals {
+  @print(v) // Prints 1, 2, 3, ..., 20
 }
 
 str hello = "hello"
-for i in hello {
-  @print(hello[i]) // Prints h, e, l, l, o
+for _, c in hello {
+  @print(c) // Prints h, e, l, l, o
 }
 
-[str]int months = ["jan": 1, "feb": 2, ..., "dec": 12]
-for month in months {
+[str:int] months = ["jan": 1, "feb": 2, ..., "dec": 12]
+for month, idx in months {
   @print(month) // Prints jan, feb, ..., dec
-  @print(months[month]) // Prints 1, 2, ..., 12
+  @print(idx) // Prints 1, 2, ..., 12
 }
+```
+
+The value is always an immutable copy, so if you'd like to mutate an array while looping over it, you have to assign to it using the key.
+
+```nc
+int[] vals = [1, 2, 3, 4, 5]
+for i, v in vals {
+  v = v * 2 // compile error: assigning to an immutable value
+  vals[i] = v * 2 // ok
+}
+@print(vals) // [2, 4, 6, 8, 10]
 ```
 
 ## While loops
@@ -43,12 +58,10 @@ However, if you have a label on your loop, you can put the label name after `bre
 ```nc
 int[][] table = [[...]]
 
-rows: for row in table {
+rows: for _, row in table {
 // ^ This is a label
 
-  for col in table[row] {
-    int val = table[row][col]
-
+  for _, val in row {
     if val {
       2 -> { continue } // This will skip to the next value in the inner loop
       3 -> { break } // This will break out of the inner loop

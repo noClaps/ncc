@@ -17,23 +17,23 @@ Each file is a module, and you can import from files by using the `import` keywo
 ```nc
 // lib/uint.nc
 
-pub uint MIN = 0
-pub uint MAX = 0xffffffffffffffff
+uint MIN = 0
+uint MAX = 0xffffffffffffffff
 ```
 
 ```nc
 // lib/math.nc
 
-pub float PI = 3.14159265358979323
+float PI = 3.14159265358979323
 
 // random number generator
-int A = 8121
-int C = 28411
-int M = 134456
-mut int seed = 123456789
-pub fn random_lcg() int {
-  seed = (A * seed + C) % M
-  return seed
+int _A = 8121
+int _C = 28411
+int _M = 134456
+mut int _seed = 123456789
+fn random_lcg() int {
+  _seed = (_A * _seed + _C) % _M
+  return _seed
 }
 ```
 
@@ -52,4 +52,4 @@ import {
 
 ## Exporting symbols
 
-As noted in the example above, symbols can be exported using the `pub` keyword. This includes variables, functions, etc.
+All symbols are exported. The symbols whose names start with an underscore `_` are considered to be internal to the module. They will not show up in the LSP completions list, and will emit a compiler warning if used outside of the module they're declared in. However, this is just a convention enforced by tooling, and will not stop compilation.

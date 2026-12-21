@@ -42,8 +42,8 @@ Adding type parameters to function definitions allows you to use them in the inp
 ```nc
 fn map<type T, type U>(T[] arr, (fn(T) U) apply) U[] {
   mut U[] new_arr = []
-  for i in arr {
-    new_arr = new_arr <> [apply(arr[i])]
+  for _, val in arr {
+    new_arr = new_arr <> [apply(val)]
   }
   return new_arr
 }
@@ -91,7 +91,7 @@ test "getting a struct field with a generic function" {
 The exception to this is composite types, like arrays and maps, since those already have specific operations defined on them like indexing and concatenation. However, you can still perform arbitrary operations on their members.
 
 ```nc
-fn get_len_of_first<T>(T[] arr) uint {
+fn get_len_of_first<type T>(T[] arr) uint {
   return arr[0].len
 }
 
@@ -102,7 +102,7 @@ test "getting length of first element in array" {
   uint len = get_len_of_first<int[]>([[1, 2, 3], [4, 5]])
   assert len == 3
 
-  uint len == get_len_of_first<[char]int>([['a': 1, 'b': 2], ['c': 3, 'd': 4, 'e': 5]])
+  uint len = get_len_of_first<[char:int]>([['a': 1, 'b': 2], ['c': 3, 'd': 4, 'e': 5]])
   assert len == 2
 }
 ```
@@ -138,9 +138,9 @@ enum Result<type T, type E> {
 When using the enum as a type, you must specify the type parameters explicitly:
 
 ```nc
-Result<int, str> res = Result.Ok(1)
+Result<int, str> res = Result<int, str>.Ok(1)
 if res {
-  Result.Ok(n) -> {
+  Result<int, str>.Ok(n) -> {
     // `n` is of type `int`
   }
   Result.Err(e) -> {
@@ -182,10 +182,10 @@ enum Result<type T, type E> {
   Err(E)
 }
 
-Result<Data<str>, str> val = Result.Ok(Data<str>{.data = "hello"})
+Result<Data<str>, str> val = Result<Data<str>, str>.Ok(Data<str>{.data = "hello"})
 
 if val {
-  Result.Ok(v) -> { @println("{v.data}") } // outputs "hello"
-  Result.Err(e) -> { @eprintln("error: {e}") }
+  Result<Data<str>, str>.Ok(v) -> { @println("{v.data}") } // outputs "hello"
+  Result<Data<str>, str>.Err(e) -> { @eprintln("error: {e}") }
 }
 ```

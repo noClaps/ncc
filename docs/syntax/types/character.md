@@ -24,6 +24,7 @@ The following escapes are defined for characters and strings:
 | `\"`         | Quote                  | Only in `str`  |
 | `\{`         | Open curly brace (`{`) | Only in `str`  |
 
-> [!NOTE] For the Unicode hex code escape, not all 6 positions need to be used,
+> [!NOTE]
+> For the Unicode hex code escape, not all 6 positions need to be used,
 > e.g. `'\u{1B}' == '\u{00001B}'`. Any value that is not a valid unicode
 > character will result in a compilation error.
